@@ -125,6 +125,15 @@ check("index: auto-lock 45 s + reveal 10 s + blocco immediato uscita",
   html.includes("45 * 1000") && html.includes("10 * 1000") && html.includes("visibilitychange") && html.includes("pagehide"));
 check("index: BarcodeDetector + fallback manuale",
   html.includes("BarcodeDetector") && html.includes("a mano"));
+check("index: sezioni Documenti/Pagamenti e sottocategorie",
+  ["identity", "health", "license", "credit", "debit", "gift", "other", "payment"]
+    .every((t) => html.includes('"' + t + '"')) &&
+  html.includes("Documenti") && html.includes("Pagamenti") &&
+  html.includes("Identità · Sanitaria · Patente") &&
+  html.includes("Credito · Debito · Gift card · Altre"));
+check("index: animazioni originali + reduced motion",
+  html.includes("@keyframes aurora-a") && html.includes("@keyframes card-in") &&
+  html.includes("prefers-reduced-motion") && html.includes("nessun codice, asset o design proprietario copiato"));
 check("index: Code128 + EAN13 + QR locali",
   html.includes("CODE128") && html.includes("EAN13") && html.includes("qrcode(") &&
   html.includes("vendor/JsBarcode.all.min.js") && html.includes("vendor/qrcode.min.js"));
