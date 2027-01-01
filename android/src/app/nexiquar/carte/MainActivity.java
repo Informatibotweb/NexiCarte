@@ -36,6 +36,7 @@ import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.WindowManager;
+import android.view.animation.DecelerateInterpolator;
 import android.widget.ArrayAdapter;
 import android.widget.Button;
 import android.widget.EditText;
@@ -93,8 +94,17 @@ public class MainActivity extends Activity {
     private static final String BIO_ALIAS = "nexicarte_bio";
     private static final int[] PALETTE = {0xFF7C3AED, 0xFF0891B2, 0xFFDB2777, 0xFF059669,
             0xFFD97706, 0xFF2563EB, 0xFFDC2626, 0xFF334155};
-    private static final String[] TYPE_LABELS = {"Sanitaria", "Pagamento", "Altro"};
-    private static final String[] TYPE_VALUES = {"health", "payment", "other"};
+    // Sezioni separate, valori compatibili con vault esistenti:
+    // Documenti = identità/sanitaria/patente; Pagamenti = credito/debito/gift/altre.
+    // "payment" resta per le carte create prima della distinzione credito/debito.
+    private static final String[] TYPE_LABELS = {
+            "Documenti · Identità", "Documenti · Sanitaria", "Documenti · Patente",
+            "Pagamenti · Credito", "Pagamenti · Debito", "Pagamenti · Gift card",
+            "Pagamenti · Altre", "Pagamenti · Credito/Debito (carta esistente)"};
+    private static final String[] TYPE_VALUES = {
+            "identity", "health", "license", "credit", "debit", "gift", "other", "payment"};
+    private static final String[] DOCUMENT_TYPES = {"identity", "health", "license"};
+    private static final String[] PAYMENT_TYPES = {"credit", "debit", "payment", "gift", "other"};
     private static final String[] FORMAT_LABELS = {"Code 128", "EAN-13", "QR", "Code 39"};
     private static final String[] FORMAT_VALUES = {"CODE_128", "EAN_13", "QR_CODE", "CODE_39"};
 
@@ -352,7 +362,34 @@ public class MainActivity extends Activity {
                 LinearLayout.LayoutParams.MATCH_PARENT, dp(52));
         p.topMargin = dp(10);
         b.setLayoutParams(p);
+        addPressAnimation(b);
         return b;
+    }
+
+    /** Micro-animazione originale: pressione morbida, nessuna copia da Figma/CodePen. */
+    private void addPressAnimation(View v) {
+        v.setOnTouchListener((view, event) -> {
+            if (event.getAction() == MotionEvent.ACTION_DOWN) {
+                view.animate().scaleX(0.975f).scaleY(0.975f).setDuration(90).start();
+            } else if (event.getAction() == MotionEvent.ACTION_UP
+                    || event.getAction() == MotionEvent.ACTION_CANCEL) {
+                view.animate().scaleX(1f).scaleY(1f).setDuration(160)
+                        .setInterpolator(new DecelerateInterpolator()).start();
+            }
+            return false;
+        });
+    }
+
+    private void animateIn(View v, int order) {
+        v.setAlpha(0f);
+        v.setTranslationY(dp(18));
+        v.setScaleX(0.985f);
+        v.setScaleY(0.985f);
+        v.animate().alpha(1f).translationY(0f).scaleX(1f).scaleY(1f)
+                .setStartDelay(Math.min(order, 10) * 45L)
+                .setDuration(420)
+                .setInterpolator(new DecelerateInterpolator())
+                .start();
     }
 
     private EditText field(String hint, boolean passwordField) {
@@ -526,34 +563,94 @@ public class MainActivity extends Activity {
                         + " · blocco immediato a ogni uscita, auto-blocco 30s",
                 14, MUTED, false));
 
-        for (int i = 0; i < cards.length(); i++) {
-            JSONObject c = cards.optJSONObject(i);
-            if (c == null) continue;
-            final int index = i;
-            LinearLayout card = new LinearLayout(this);
-            card.setOrientation(LinearLayout.VERTICAL);
-            int color = parseColor(c.optString("color"), PALETTE[0]);
-            GradientDrawable g = new GradientDrawable(
+        int animationOrder = 0;
+        String[][] sections = {
+                {"🪪 Documenti", "Identità · Sanitaria · Patente"},
+                {"💳 Pagamenti", "Credito · Debito · Gift card · Altre"}};
+        String[][] sectionTypes = {DOCUMENT_TYPES, PAYMENT_TYPES};
+        for (int section = 0; section < sections.length; section++) {
+            int sectionCount = 0;
+            for (int i = 0; i < cards.length(); i++) {
+                JSONObject c = cards.optJSONObject(i);
+                if (c != null && typeIn(c.optString("type"), sectionTypes[section])) sectionCount++;
+            }
+            LinearLayout sectionHeader = new LinearLayout(this);
+            sectionHeader.setOrientation(LinearLayout.VERTICAL);
+            GradientDrawable headerBg = new GradientDrawable(
                     GradientDrawable.Orientation.TL_BR,
-                    new int[]{color, darken(color)});
-            g.setCornerRadius(dp(24));
-            card.setBackground(g);
-            card.setPadding(dp(18), dp(16), dp(18), dp(16));
-            LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(
+                    section == 0
+                            ? new int[]{0xFF3482FF, 0xFF22D3EE}
+                            : new int[]{0xFF7C3AED, 0xFFDB2777});
+            headerBg.setCornerRadius(dp(28));
+            sectionHeader.setBackground(headerBg);
+            sectionHeader.setPadding(dp(20), dp(16), dp(20), dp(16));
+            LinearLayout.LayoutParams hp = new LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-            p.topMargin = dp(14);
-            card.setLayoutParams(p);
-            card.addView(text(typeLabel(c.optString("type")) + "  ·  "
-                    + c.optString("title", "Carta"), 18, Color.WHITE, true));
-            String holder = c.optString("holder");
-            if (!holder.isEmpty()) card.addView(text(holder, 14, 0xE6FFFFFF, false));
-            TextView num = text(maskNumber(c.optString("number")), 17, Color.WHITE, false);
-            num.setPadding(0, dp(10), 0, 0);
-            card.addView(num);
-            String expiry = c.optString("expiry");
-            if (!expiry.isEmpty()) card.addView(text("Scadenza " + expiry, 13, 0xE6FFFFFF, false));
-            card.setOnClickListener(v -> showDetail(index));
-            root.addView(card);
+            hp.topMargin = dp(section == 0 ? 22 : 30);
+            sectionHeader.setLayoutParams(hp);
+            sectionHeader.addView(text(sections[section][0] + "  ·  " + sectionCount,
+                    22, Color.WHITE, true));
+            sectionHeader.addView(text(sections[section][1], 13, 0xE6FFFFFF, false));
+            root.addView(sectionHeader);
+            animateIn(sectionHeader, animationOrder++);
+
+            if (sectionCount == 0) {
+                TextView empty = text(section == 0
+                        ? "Nessun documento ancora: aggiungi identità, sanitaria o patente."
+                        : "Nessun pagamento ancora: aggiungi credito, debito, gift card o altre carte.",
+                        14, MUTED, false);
+                empty.setPadding(dp(4), dp(12), dp(4), 0);
+                root.addView(empty);
+                animateIn(empty, animationOrder++);
+            }
+
+            for (String type : sectionTypes[section]) {
+                boolean subheaderShown = false;
+                for (int i = 0; i < cards.length(); i++) {
+                    JSONObject c = cards.optJSONObject(i);
+                    if (c == null || !type.equals(normalizedType(c.optString("type")))) continue;
+                    if (!subheaderShown) {
+                        TextView sub = label(typeLabel(type));
+                        sub.setTextSize(15);
+                        sub.setTextColor(TEXT);
+                        root.addView(sub);
+                        animateIn(sub, animationOrder++);
+                        subheaderShown = true;
+                    }
+                    final int index = i;
+                    LinearLayout card = new LinearLayout(this);
+                    card.setOrientation(LinearLayout.VERTICAL);
+                    int color = parseColor(c.optString("color"), PALETTE[0]);
+                    GradientDrawable g = new GradientDrawable(
+                            GradientDrawable.Orientation.TL_BR,
+                            new int[]{color, darken(color)});
+                    g.setCornerRadius(dp(28));
+                    g.setStroke(dp(1), 0x33FFFFFF);
+                    card.setBackground(g);
+                    card.setElevation(dp(6));
+                    card.setPadding(dp(18), dp(16), dp(18), dp(16));
+                    LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.MATCH_PARENT,
+                            LinearLayout.LayoutParams.WRAP_CONTENT);
+                    cp.topMargin = dp(12);
+                    card.setLayoutParams(cp);
+                    card.addView(text(typeLabel(c.optString("type")) + "  ·  "
+                            + c.optString("title", "Carta"), 18, Color.WHITE, true));
+                    String holder = c.optString("holder");
+                    if (!holder.isEmpty()) card.addView(text(holder, 14, 0xE6FFFFFF, false));
+                    TextView num = text(maskNumber(c.optString("number")), 17, Color.WHITE, false);
+                    num.setPadding(0, dp(10), 0, 0);
+                    card.addView(num);
+                    String expiry = c.optString("expiry");
+                    if (!expiry.isEmpty()) {
+                        card.addView(text("Scadenza " + expiry, 13, 0xE6FFFFFF, false));
+                    }
+                    card.setOnClickListener(v -> showDetail(index));
+                    addPressAnimation(card);
+                    root.addView(card);
+                    animateIn(card, animationOrder++);
+                }
+            }
         }
 
         Button add = button("＋ Aggiungi carta", true);
@@ -646,7 +743,7 @@ public class MainActivity extends Activity {
         });
         if (!c.optString("number").isEmpty()) root.addView(reveal);
         addDetailRow(root, "Scadenza", c.optString("expiry"));
-        if ("payment".equals(c.optString("type"))) {
+        if (isPayableType(c.optString("type"))) {
             TextView cvv = text(CVV_TEXT, 13, 0xFFB45309, false);
             cvv.setPadding(0, dp(12), 0, 0);
             root.addView(cvv);
@@ -665,7 +762,7 @@ public class MainActivity extends Activity {
                     () -> showBarcodeFullscreen(c, index)));
             root.addView(show);
         }
-        if ("payment".equals(c.optString("type")) && !c.optString("number").isEmpty()) {
+        if (isPayableType(c.optString("type")) && !c.optString("number").isEmpty()) {
             Button pay = button("💳 Paga online in sicurezza", true);
             pay.setOnClickListener(v -> reauth("Paga online",
                     () -> showPayOnline(c, index)));
@@ -1105,12 +1202,12 @@ public class MainActivity extends Activity {
         warn.setPadding(0, dp(6), 0, 0);
         root.addView(warn);
 
-        root.addView(label("Tipo"));
+        root.addView(label("Sezione e tipo"));
         fType = spinner(TYPE_LABELS, indexOf(TYPE_VALUES,
-                c != null ? c.optString("type", "other") : "other"));
+                c != null ? normalizedType(c.optString("type", "other")) : "identity"));
         root.addView(fType);
         root.addView(label("Nome della carta *"));
-        fTitle = field("Es. Tessera sanitaria, Visa, Fidaty…", false);
+        fTitle = field("Es. Carta d’identità, sanitaria, patente, Visa…", false);
         if (c != null) fTitle.setText(c.optString("title"));
         root.addView(fTitle);
         root.addView(label("Intestatario"));
@@ -1563,10 +1660,30 @@ public class MainActivity extends Activity {
         return sb.toString();
     }
 
+    private String normalizedType(String type) {
+        for (String known : TYPE_VALUES) if (known.equals(type)) return type;
+        return "other";
+    }
+
+    private boolean typeIn(String type, String[] types) {
+        String normalized = normalizedType(type);
+        for (String candidate : types) if (candidate.equals(normalized)) return true;
+        return false;
+    }
+
+    private boolean isPayableType(String type) {
+        return "payment".equals(type) || "credit".equals(type) || "debit".equals(type);
+    }
+
     private String typeLabel(String type) {
+        if ("identity".equals(type)) return "🪪 Identità";
         if ("health".equals(type)) return "🏥 Sanitaria";
-        if ("payment".equals(type)) return "💳 Pagamento";
-        return "🪪 Altro";
+        if ("license".equals(type)) return "🚗 Patente";
+        if ("credit".equals(type)) return "💳 Credito";
+        if ("debit".equals(type)) return "🏦 Debito";
+        if ("payment".equals(type)) return "💳 Credito/Debito";
+        if ("gift".equals(type)) return "🎁 Gift card";
+        return "✦ Altre";
     }
 
     private int indexOf(String[] arr, String value) {
