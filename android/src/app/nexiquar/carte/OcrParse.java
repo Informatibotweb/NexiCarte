@@ -90,6 +90,57 @@ final class OcrParse {
         return out.toString();
     }
 
+    /** AI locale basica: confusioni OCR in parole quasi alfabetiche. */
+    static String fuzzyText(String t) {
+        if (t == null) return "";
+        Matcher m = Pattern.compile("[A-Z0-9À-Þ'’\\-]+").matcher(t);
+        StringBuffer sb = new StringBuffer();
+        while (m.find()) {
+            String tok = m.group();
+            int letters = 0, digits = 0;
+            for (char c : tok.toCharArray()) {
+                if (Character.isLetter(c)) letters++;
+                if (Character.isDigit(c)) digits++;
+            }
+            if (letters > 0 && digits <= letters) {
+                tok = tok.replace('0', 'O').replace('1', 'I')
+                        .replace('5', 'S').replace('8', 'B');
+            }
+            m.appendReplacement(sb, Matcher.quoteReplacement(tok));
+        }
+        m.appendTail(sb);
+        return sb.toString();
+    }
+
+    /** Lettere->cifre solo in contesto numerico (vicino a cifre). */
+    static String digitize(String t) {
+        if (t == null) return "";
+        char[] a = t.toCharArray();
+        for (int i = 0; i < a.length; i++) {
+            char c = a[i];
+            Character d = null;
+            switch (c) {
+                case 'O': case 'Q': d = '0'; break;
+                case 'I': case 'L': d = '1'; break;
+                case 'Z': d = '2'; break;
+                case 'S': d = '5'; break;
+                case 'G': d = '6'; break;
+                case 'B': d = '8'; break;
+                default: break;
+            }
+            if (d == null) continue;
+            boolean near = (i > 0 && (Character.isDigit(a[i - 1])
+                    || a[i - 1] == ' ' || a[i - 1] == '-' || a[i - 1] == '/'))
+                    || (i + 1 < a.length && (Character.isDigit(a[i + 1])
+                    || a[i + 1] == ' ' || a[i + 1] == '-' || a[i + 1] == '/'));
+            // richiede almeno una cifra vera adiacente (o separatore+cifra)
+            boolean digitNear = (i > 0 && Character.isDigit(t.charAt(i - 1)))
+                    || (i + 1 < a.length && Character.isDigit(t.charAt(i + 1)));
+            if (near && digitNear) a[i] = d;
+        }
+        return new String(a);
+    }
+
     /** Rimuove CVV/CVC e PIN dal testo: mai estratti, mai mostrati. */
     static String scrubSensitive(String text) {
         if (text == null) return "";
@@ -188,6 +239,15 @@ final class OcrParse {
             String cf = fixCf(t);
             if (!cf.isEmpty() && cfChecksumOk(cf)) return cf;
             if (!cf.isEmpty() && fallback.isEmpty()) fallback = cf;
+        }
+        if (fallback.isEmpty()) {
+            String stream = upper.replaceAll("[^A-Z0-9]", "");
+            for (int i = 0; i + 16 <= stream.length(); i++) {
+                String cf = fixCf(stream.substring(i, i + 16));
+                if (!cf.isEmpty() && cfChecksumOk(cf)) return cf;
+                if (!cf.isEmpty() && fallback.isEmpty()
+                        && cf.substring(0, 6).matches("[A-Z]{6}")) fallback = cf;
+            }
         }
         return fallback;
     }
@@ -352,7 +412,7 @@ final class OcrParse {
      *  MRZ, categorie, circuito/BIN). Ritorna type/conf/reasons/circuit. */
     static Map<String, String> detectType(String rawText, String barcodeValue,
                                           String typeHint) {
-        String upper = scrubSensitive(rawText == null ? "" : rawText).toUpperCase();
+        String upper = fuzzyText(scrubSensitive(rawText == null ? "" : rawText).toUpperCase());
         String barcode = barcodeValue == null ? "" : barcodeValue.replaceAll("\\s", "");
         Map<String, Integer> scores = new LinkedHashMap<>();
         Map<String, List<String>> reasons = new LinkedHashMap<>();
@@ -377,7 +437,7 @@ final class OcrParse {
         if (has(upper, "CREDIT CARD|CARTA DI CREDITO|\\bCREDIT\\b")) add.accept("credit", new Object[]{60, "scritta «Carta di credito»"});
         if (has(upper, "AMERICAN EXPRESS|\\bAMEX\\b")) add.accept("credit", new Object[]{42, "American Express"});
         String payNum = "";
-        Matcher pm = Pattern.compile("(?:\\d[ \\-]?){12,18}\\d").matcher(upper.replaceAll("[OQ]", "0"));
+        Matcher pm = Pattern.compile("(?:\\d[ \\-]?){12,18}\\d").matcher(digitize(upper));
         while (pm.find()) {
             String d = pm.group().replaceAll("[^0-9]", "");
             if (d.length() >= 13 && d.length() <= 19 && luhn(d) && !d.matches("80\\d{18}")) { payNum = d; break; }
@@ -410,12 +470,12 @@ final class OcrParse {
             out.put("reasons", hint ? "tipo già scelto nel modulo" : "nessun segnale certo: controlla tu");
             return out;
         }
+        for (String sp : new String[]{"debit", "credit", "gift"}) {
+            if (scores.getOrDefault(sp, 0) >= 40) { scores.remove("payment"); break; }
+        }
         String best = null;
         for (Map.Entry<String, Integer> e : scores.entrySet()) {
             if (best == null || e.getValue() > scores.get(best)) best = e.getKey();
-        }
-        if (best.equals("debit") || best.equals("credit") || best.equals("gift")) {
-            scores.remove("payment");
         }
         int top = scores.get(best), second = 0;
         for (Map.Entry<String, Integer> e : scores.entrySet()) {
@@ -442,7 +502,7 @@ final class OcrParse {
         List<String> upperLines = new ArrayList<>();
         for (String l : text.split("\n")) {
             String c = clean(l);
-            if (!c.isEmpty()) { lines.add(c); upperLines.add(c.toUpperCase()); }
+            if (!c.isEmpty()) { lines.add(c); upperLines.add(fuzzyText(c.toUpperCase())); }
         }
         Map<String, String> out = new LinkedHashMap<>();
         for (String k : ALL_KEYS) out.put(k, "");
@@ -489,7 +549,7 @@ final class OcrParse {
         if (out.get("number").isEmpty() || payable) {
             List<String> candidates = new ArrayList<>();
             Matcher m = Pattern.compile("(?:\\d[ \\-]?){12,18}\\d")
-                    .matcher(upper.replaceAll("[OQ]", "0"));
+                    .matcher(digitize(upper));
             String ibanDigits = out.get("iban").replaceAll("[^0-9]", "");
             while (m.find()) {
                 String digits = m.group().replaceAll("[^0-9]", "");
@@ -514,6 +574,7 @@ final class OcrParse {
         // --- campi etichettati ---
         String nameVal = "([A-ZÀ-Þ'’\\- ]{2,40})$";
         String surname = labeled(upperLines, "COGNOME[:\\s]*(.*)$", nameVal);
+        surname = surname.replaceAll("\\s+NOME\\b.*$", "").trim();
         if (surname.isEmpty()) surname = labeled(upperLines, "SURNAME[:\\s]*(.*)$", nameVal);
         String name = labeled(upperLines, "(?:^|\\s)NOME[:\\s]*(.*)$", nameVal);
         if (name.isEmpty()) {
@@ -657,12 +718,12 @@ final class OcrParse {
         }
 
         // --- date etichettate ---
-        List<DateHit> dates = datesIn(upper);
+        List<DateHit> dates = datesIn(digitize(upper));
         DateHit birth = labelNear(upper, dates, "NASCITA|NATO|NATA|BIRTH|(?:^|\\n)\\s*3[.\\s]");
         if (birth != null) set(out, "birthDate", fmtDate(birth), 92);
         DateHit issue = labelNear(upper, dates, "RILASCIO|EMISSIONE|ISSUE|4A[.\\s]");
         if (issue != null) set(out, "issueDate", fmtDate(issue), 90);
-        DateHit expiryDate = labelNear(upper, dates, "SCADENZA|SCADE|VALIDIT|4B[.\\s]|EXPIR");
+        DateHit expiryDate = labelNear(upper, dates, "SCADENZA|SCADE|VALIDIT|4[B8][.\\s]|EXPIR|VALIDA FINO");
         if (expiryDate != null) set(out, "expiry", fmtDate(expiryDate), 92);
         if (expiryDate == null && !dates.isEmpty() && !payable) {
             int thisYear = Calendar.getInstance().get(Calendar.YEAR);
@@ -682,12 +743,12 @@ final class OcrParse {
         }
         Matcher payExp = Pattern.compile(
                 "(?:VALID|THRU|SCAD|EXP)[^\\d]{0,12}(\\d{2})[/.\\-](\\d{2,4})\\b")
-                .matcher(upper);
+                .matcher(digitize(upper));
         String payMo = "", payY = "";
         if (payExp.find()) { payMo = payExp.group(1); payY = payExp.group(2); }
         else {
             Matcher alt = Pattern.compile("\\b(0[1-9]|1[0-2])/(\\d{2})\\b(?![/\\d])")
-                    .matcher(upper);
+                    .matcher(digitize(upper));
             if (alt.find()) { payMo = alt.group(1); payY = alt.group(2); }
         }
         if (!payMo.isEmpty() && (payable || out.get("expiry").isEmpty())) {
@@ -754,7 +815,7 @@ final class OcrParse {
                                      String keywords) {
         Pattern kp = Pattern.compile(keywords);
         for (DateHit d : dates) {
-            String before = upper.substring(Math.max(0, d.index - 42), d.index);
+            String before = fuzzyText(upper.substring(Math.max(0, d.index - 42), d.index));
             if (kp.matcher(before).find()) return d;
         }
         return null;
@@ -762,6 +823,60 @@ final class OcrParse {
 
     private static String normVal(String v) {
         return clean(v).toUpperCase().replaceAll("[^A-Z0-9]", "");
+    }
+
+    /** Consenso multi-pass: letture OCR della stessa foto votano. */
+    static Map<String, String> combinePasses(List<Map<String, String>> passes) {
+        List<Map<String, String>> ps = new ArrayList<>();
+        if (passes != null) for (Map<String, String> p : passes) if (p != null) ps.add(p);
+        if (ps.isEmpty()) return null;
+        if (ps.size() == 1) return ps.get(0);
+        Map<String, String> out = new LinkedHashMap<>();
+        for (String k : ALL_KEYS) out.put(k, "");
+        out.put("barcodeFormat", ""); out.put("notes", "");
+        List<String> conflicts = new ArrayList<>();
+        for (String k : ALL_KEYS) {
+            Map<String, int[]> votes = new LinkedHashMap<>(); // norm -> score,count,best
+            Map<String, String> values = new LinkedHashMap<>();
+            for (Map<String, String> p : ps) {
+                String v = p.getOrDefault(k, "");
+                if (v.isEmpty()) continue;
+                String key = normVal(v);
+                int c = confOf(p, k); if (c == 0) c = 60;
+                int[] a = votes.getOrDefault(key, new int[3]);
+                a[0] += c; a[1]++; a[2] = Math.max(a[2], c);
+                votes.put(key, a); values.putIfAbsent(key, v);
+                if (k.equals("barcodeValue") && out.get("barcodeFormat").isEmpty())
+                    out.put("barcodeFormat", p.getOrDefault("barcodeFormat", ""));
+            }
+            String winKey = null;
+            for (Map.Entry<String, int[]> e : votes.entrySet()) {
+                if (winKey == null || e.getValue()[0] > votes.get(winKey)[0]
+                        || (e.getValue()[0] == votes.get(winKey)[0]
+                        && e.getValue()[2] > votes.get(winKey)[2])) winKey = e.getKey();
+            }
+            if (winKey == null) continue;
+            int[] w = votes.get(winKey);
+            out.put(k, values.get(winKey));
+            out.put("conf." + k, String.valueOf(Math.min(99, w[2] + (w[1] > 1 ? 4 : 0))));
+            if (votes.size() > 1 && !k.equals("title")) {
+                for (Map.Entry<String, String> e : values.entrySet()) {
+                    if (!e.getKey().equals(winKey)) {
+                        conflicts.add(label(k) + ": «" + values.get(winKey)
+                                + "» / «" + e.getValue()
+                                + "» → scelto lettura più affidabile");
+                        break;
+                    }
+                }
+            }
+        }
+        Map<String, String> src = ps.get(0);
+        for (Map<String, String> p : ps)
+            if (p.getOrDefault("type", "").equals(out.get("type"))) { src = p; break; }
+        out.put("_typeReasons", src.getOrDefault("_typeReasons", ""));
+        out.put("_conflicts", String.join("\n", conflicts));
+        out.put("notes", buildNotes(out));
+        return out;
     }
 
     /**
