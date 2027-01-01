@@ -26,6 +26,17 @@
         </activity>
         <activity android:name=".ScanActivity" android:exported="false"
             android:screenOrientation="portrait" />
+        <!-- Rilevamento spese dalle notifiche banca/Wallet: attivo solo con
+             permesso esplicito utente (accesso notifiche di sistema) e
+             interruttore in app. Analisi solo locale, coda cifrata Keystore. -->
+        <service android:name=".PaymentNotificationListener"
+            android:label="NexiCarte · rilevamento spese"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
         <provider android:name=".PhotoProvider"
             android:authorities="app.nexiquar.carte.photos"
             android:exported="false"
