@@ -87,14 +87,17 @@ import javax.crypto.spec.GCMParameterSpec;
  * Nessun dato lascia il telefono; nessun CVV viene mai chiesto o salvato.
  */
 public class MainActivity extends Activity {
-    // Token miuix HyperOS (APK Impostazioni Note 17): superficie chiara, card bianche
-    // raggio 24dp, primario #3482FF, raggio grande 36dp. Vedi assets/hyperos/ATTRIBUZIONE-XIAOMI.txt
-    private static final int BG = 0xFFF5F5F7;
-    private static final int SURFACE = 0xFFFFFFFF;
-    private static final int ACCENT = 0xFF3482FF;
-    private static final int ACCENT2 = 0xFF3482FF;
-    private static final int TEXT = 0xFF1A1A1A;
-    private static final int MUTED = 0xFF8A8A8E;
+    // Token miuix HyperOS 4 tema scuro (APK Calcolatrice 17.3.9 / Impostazioni
+    // Note 17 + foto di Mattia): fondo nero, surface_popwindow_dark #242424,
+    // container #2C2C2C, primary_dark #4788FF, on_surface_dark #F2FFFFFF,
+    // radius_big 36dp. Vedi assets/hyperos/ATTRIBUZIONE-XIAOMI.txt
+    private static final int BG = 0xFF000000;
+    private static final int SURFACE = 0xFF242424;
+    private static final int CONTAINER = 0xFF2C2C2C;
+    private static final int ACCENT = 0xFF4788FF;
+    private static final int ACCENT2 = 0xFF4788FF;
+    private static final int TEXT = 0xF2FFFFFF;
+    private static final int MUTED = 0x99FFFFFF;
     private static final long AUTO_LOCK_MS = 30_000;
     private static final long REVEAL_MS = 10_000;
     static final String CVV_TEXT = "Che cos'è il CVV? Sono le 3 cifre sul retro della carta "
@@ -134,6 +137,7 @@ public class MainActivity extends Activity {
     private boolean pendingLock;      // uscita richiesta durante il salvataggio
     private AlertDialog saveProgress;
     private boolean onListScreen;
+    private int selectedSection = 0; // 0 Documenti, 1 Pagamenti (segmented HyperOS)
     private boolean nfcReaderActive;
     private String nfcWriteValue; // se non null: prossimo tag = scrittura NDEF
     private TextView nfcStatus;
@@ -161,6 +165,8 @@ public class MainActivity extends Activity {
         super.onCreate(savedInstanceState);
         getWindow().setFlags(WindowManager.LayoutParams.FLAG_SECURE,
                 WindowManager.LayoutParams.FLAG_SECURE);
+        getWindow().setStatusBarColor(BG);
+        getWindow().setNavigationBarColor(BG);
         vaultFile = new File(getFilesDir(), "vault.json");
         showLock(!vaultFile.exists());
     }
@@ -204,7 +210,7 @@ public class MainActivity extends Activity {
      *  prima si disattiva l'eventuale fissaggio schermo, poi si rimuove il task. */
     private void confirmExit() {
         final EditText pw = field("Password per uscire", true);
-        AlertDialog.Builder b = new AlertDialog.Builder(this)
+        AlertDialog.Builder b = new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
                 .setTitle("Sblocca ed esci subito?")
                 .setMessage("Inserisci la password oppure usa l'impronta: appena "
                         + "l'autenticazione riesce, NexiCarte esce direttamente.")
@@ -262,7 +268,7 @@ public class MainActivity extends Activity {
             return;
         }
         final EditText pw = field("Password", true);
-        new AlertDialog.Builder(this)
+        new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
                 .setTitle(title)
                 .setMessage("Per sicurezza conferma la password.")
                 .setView(pw)
@@ -385,7 +391,7 @@ public class MainActivity extends Activity {
         b.setTextSize(16);
         b.setTypeface(font(true));
         b.setTextColor(primary ? Color.WHITE : TEXT);
-        b.setBackground(rounded(primary ? ACCENT : SURFACE, 999));
+        b.setBackground(rounded(primary ? ACCENT : CONTAINER, 999));
         LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, dp(52));
         p.topMargin = dp(10);
@@ -427,7 +433,7 @@ public class MainActivity extends Activity {
         e.setTextColor(TEXT);
         e.setTextSize(16);
         e.setTypeface(font(false));
-        e.setBackground(rounded(SURFACE, 16));
+        e.setBackground(rounded(SURFACE, 20));
         e.setPadding(dp(14), dp(12), dp(14), dp(12));
         if (passwordField) e.setInputType(InputType.TYPE_CLASS_TEXT
                 | InputType.TYPE_TEXT_VARIATION_PASSWORD);
@@ -448,6 +454,91 @@ public class MainActivity extends Activity {
     }
 
     private void toast(String s) { Toast.makeText(this, s, Toast.LENGTH_LONG).show(); }
+
+    /** Header HyperOS 4 (foto Calcolatrice): pulsante indietro rotondo
+     *  grigio scuro #2C2C2C con freccia bianca, titolo centrato. */
+    private LinearLayout hyperosHeader(String title, Runnable onBack) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        TextView back = text("\u2039", 30, Color.WHITE, false);
+        back.setGravity(Gravity.CENTER);
+        back.setContentDescription("Indietro");
+        GradientDrawable circle = new GradientDrawable();
+        circle.setShape(GradientDrawable.OVAL);
+        circle.setColor(CONTAINER);
+        back.setBackground(circle);
+        back.setLayoutParams(new LinearLayout.LayoutParams(dp(44), dp(44)));
+        back.setOnClickListener(v -> onBack.run());
+        addPressAnimation(back);
+        row.addView(back);
+        TextView t = text(title, 19, TEXT, true);
+        t.setGravity(Gravity.CENTER);
+        t.setLayoutParams(new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        row.addView(t);
+        View spacer = new View(this);
+        spacer.setLayoutParams(new LinearLayout.LayoutParams(dp(44), dp(44)));
+        row.addView(spacer);
+        LinearLayout.LayoutParams rp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        rp.bottomMargin = dp(14);
+        row.setLayoutParams(rp);
+        return row;
+    }
+
+    /** Segmented pillola HyperOS 4 (foto Calcolatrice/Convertitore):
+     *  contenitore #242424, indicatore #3D3D3D che scorre, testo bianco. */
+    private View segmented(String[] labels, int selected,
+                           java.util.function.IntConsumer onSelect) {
+        android.widget.FrameLayout wrap = new android.widget.FrameLayout(this);
+        wrap.setBackground(rounded(SURFACE, 999));
+        wrap.setPadding(dp(4), dp(4), dp(4), dp(4));
+        View indicator = new View(this);
+        indicator.setBackground(rounded(0xFF3D3D3D, 999));
+        android.widget.FrameLayout.LayoutParams ip =
+                new android.widget.FrameLayout.LayoutParams(0, dp(40));
+        indicator.setLayoutParams(ip);
+        wrap.addView(indicator);
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        final TextView[] items = new TextView[labels.length];
+        for (int i = 0; i < labels.length; i++) {
+            final int idx = i;
+            TextView t = text(labels[i], 15, i == selected ? Color.WHITE : MUTED, true);
+            t.setGravity(Gravity.CENTER);
+            t.setLayoutParams(new LinearLayout.LayoutParams(0, dp(40), 1f));
+            t.setOnClickListener(v -> onSelect.accept(idx));
+            items[i] = t;
+            row.addView(t);
+        }
+        wrap.addView(row);
+        wrap.post(() -> {
+            int w = (wrap.getWidth() - dp(8)) / labels.length;
+            ip.width = w;
+            indicator.setLayoutParams(ip);
+            indicator.setTranslationX(selected * w);
+        });
+        LinearLayout.LayoutParams wp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        wp.topMargin = dp(16);
+        wrap.setLayoutParams(wp);
+        return wrap;
+    }
+
+    /** Card HyperOS scura #242424 raggio 24 (foto: opzioni Calcolatrice). */
+    private LinearLayout hyperosCard() {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setBackground(rounded(SURFACE, 24));
+        card.setPadding(dp(18), dp(16), dp(18), dp(16));
+        LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        cp.topMargin = dp(12);
+        card.setLayoutParams(cp);
+        return card;
+    }
 
     // ---------- schermata blocco / creazione ----------
     private void showLock(boolean createMode) {
@@ -501,7 +592,7 @@ public class MainActivity extends Activity {
             imp.setOnClickListener(v -> startImport());
             root.addView(imp);
         }
-        TextView warn = text(CVV_TEXT, 13, 0xFFB45309, false);
+        TextView warn = text(CVV_TEXT, 13, 0xFFFF9F0A, false);
         warn.setPadding(0, dp(20), 0, 0);
         root.addView(warn);
         setContentView(scroll(root));
@@ -576,7 +667,7 @@ public class MainActivity extends Activity {
             return;
         }
         try {
-            saveProgress = new AlertDialog.Builder(this)
+            saveProgress = new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
                     .setTitle("Salvo e ricarico…")
                     .setMessage("Cifro il portafoglio e verifico che la carta "
                             + "sia salvata davvero. Non chiudere l'app.")
@@ -629,8 +720,11 @@ public class MainActivity extends Activity {
         if (cards == null) { showLock(!vaultFile.exists()); return; }
         onListScreen = true;
         LinearLayout root = column(20);
-        root.addView(hyperosBadge("qt-wallet.png", 56, 34));
-        root.addView(text("Le mie carte", 26, TEXT, true));
+        TextView homeTitle = text("NexiCarte", 19, TEXT, true);
+        homeTitle.setGravity(Gravity.CENTER);
+        root.addView(homeTitle);
+        root.addView(segmented(new String[]{"Documenti", "Pagamenti"}, selectedSection,
+                idx -> { selectedSection = idx; showList(); }));
         root.addView(text(cards.length() == 0
                 ? "Nessuna carta ancora. Aggiungi la prima!"
                 : cards.length() + (cards.length() == 1 ? " carta" : " carte")
@@ -642,7 +736,7 @@ public class MainActivity extends Activity {
                 {"🪪 Documenti", "Identità · Sanitaria · Patente"},
                 {"💳 Pagamenti", "Credito · Debito · Gift card · Altre"}};
         String[][] sectionTypes = {DOCUMENT_TYPES, PAYMENT_TYPES};
-        for (int section = 0; section < sections.length; section++) {
+        for (int section = selectedSection; section <= selectedSection; section++) {
             int sectionCount = 0;
             for (int i = 0; i < cards.length(); i++) {
                 JSONObject c = cards.optJSONObject(i);
@@ -650,21 +744,15 @@ public class MainActivity extends Activity {
             }
             LinearLayout sectionHeader = new LinearLayout(this);
             sectionHeader.setOrientation(LinearLayout.VERTICAL);
-            GradientDrawable headerBg = new GradientDrawable(
-                    GradientDrawable.Orientation.TL_BR,
-                    section == 0
-                            ? new int[]{0xFF3482FF, 0xFF22D3EE}
-                            : new int[]{0xFF7C3AED, 0xFFDB2777});
-            headerBg.setCornerRadius(dp(28));
-            sectionHeader.setBackground(headerBg);
+            sectionHeader.setBackground(rounded(SURFACE, 24));
             sectionHeader.setPadding(dp(20), dp(16), dp(20), dp(16));
             LinearLayout.LayoutParams hp = new LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-            hp.topMargin = dp(section == 0 ? 22 : 30);
+            hp.topMargin = dp(18);
             sectionHeader.setLayoutParams(hp);
             sectionHeader.addView(text(sections[section][0] + "  ·  " + sectionCount,
-                    22, Color.WHITE, true));
-            sectionHeader.addView(text(sections[section][1], 13, 0xE6FFFFFF, false));
+                    20, TEXT, true));
+            sectionHeader.addView(text(sections[section][1], 13, MUTED, false));
             root.addView(sectionHeader);
             animateIn(sectionHeader, animationOrder++);
 
@@ -692,32 +780,19 @@ public class MainActivity extends Activity {
                         subheaderShown = true;
                     }
                     final int index = i;
-                    LinearLayout card = new LinearLayout(this);
-                    card.setOrientation(LinearLayout.VERTICAL);
+                    LinearLayout card = hyperosCard();
                     int color = parseColor(c.optString("color"), PALETTE[0]);
-                    GradientDrawable g = new GradientDrawable(
-                            GradientDrawable.Orientation.TL_BR,
-                            new int[]{color, darken(color)});
-                    g.setCornerRadius(dp(28));
-                    g.setStroke(dp(1), 0x33FFFFFF);
-                    card.setBackground(g);
-                    card.setElevation(dp(6));
-                    card.setPadding(dp(18), dp(16), dp(18), dp(16));
-                    LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams(
-                            LinearLayout.LayoutParams.MATCH_PARENT,
-                            LinearLayout.LayoutParams.WRAP_CONTENT);
-                    cp.topMargin = dp(12);
-                    card.setLayoutParams(cp);
-                    card.addView(text(typeLabel(c.optString("type")) + "  ·  "
-                            + c.optString("title", "Carta"), 18, Color.WHITE, true));
+                    TextView kind = text(typeLabel(c.optString("type")), 13, ACCENT, true);
+                    card.addView(kind);
+                    card.addView(text(c.optString("title", "Carta"), 18, TEXT, true));
                     String holder = c.optString("holder");
-                    if (!holder.isEmpty()) card.addView(text(holder, 14, 0xE6FFFFFF, false));
-                    TextView num = text(maskNumber(c.optString("number")), 17, Color.WHITE, false);
+                    if (!holder.isEmpty()) card.addView(text(holder, 14, MUTED, false));
+                    TextView num = text(maskNumber(c.optString("number")), 17, TEXT, false);
                     num.setPadding(0, dp(10), 0, 0);
                     card.addView(num);
                     String expiry = c.optString("expiry");
                     if (!expiry.isEmpty()) {
-                        card.addView(text("Scadenza " + expiry, 13, 0xE6FFFFFF, false));
+                        card.addView(text("Scadenza " + expiry, 13, MUTED, false));
                     }
                     card.setOnClickListener(v -> showDetail(index));
                     addPressAnimation(card);
@@ -786,11 +861,9 @@ public class MainActivity extends Activity {
         JSONObject c = cards.optJSONObject(index);
         if (c == null) { showList(); return; }
         LinearLayout root = column(20);
-        Button back = button("‹ Indietro", false);
-        back.setOnClickListener(v -> showList());
-        root.addView(back);
-        root.addView(text(c.optString("title", "Carta"), 26, TEXT, true));
-        root.addView(text(typeLabel(c.optString("type")), 14, ACCENT2, true));
+        root.addView(hyperosHeader(c.optString("title", "Carta"), this::showList));
+        TextView typeSel = text(typeLabel(c.optString("type")) + "  \u2713", 15, ACCENT, true);
+        root.addView(typeSel);
 
         addDetailRow(root, "Intestatario", c.optString("holder"));
         // numero mascherato con reveal temporaneo
@@ -819,7 +892,7 @@ public class MainActivity extends Activity {
         if (!c.optString("number").isEmpty()) root.addView(reveal);
         addDetailRow(root, "Scadenza", c.optString("expiry"));
         if (isPayableType(c.optString("type"))) {
-            TextView cvv = text(CVV_TEXT, 13, 0xFFB45309, false);
+            TextView cvv = text(CVV_TEXT, 13, 0xFFFF9F0A, false);
             cvv.setPadding(0, dp(12), 0, 0);
             root.addView(cvv);
         }
@@ -855,8 +928,8 @@ public class MainActivity extends Activity {
         edit.setOnClickListener(v -> showEdit(index));
         root.addView(edit);
         Button del = button("Elimina carta", false);
-        del.setTextColor(0xFFDC2626);
-        del.setOnClickListener(v -> new AlertDialog.Builder(this)
+        del.setTextColor(0xFFFA4238);
+        del.setOnClickListener(v -> new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
                 .setTitle("Eliminare questa carta?")
                 .setMessage("L'operazione non può essere annullata.")
                 .setPositiveButton("Elimina", (d, w) -> {
@@ -898,7 +971,7 @@ public class MainActivity extends Activity {
     }
 
     private void confirmPin() {
-        new AlertDialog.Builder(this)
+        new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
                 .setTitle("Modalità blindata")
                 .setMessage("Android fissa NexiCarte sullo schermo: i tasti Home e Recents "
                         + "(app aperte) smettono di far uscire dall'app. Per uscire toccherai "
@@ -949,7 +1022,7 @@ public class MainActivity extends Activity {
     private void showPayOnline(JSONObject c, int index) {
         onListScreen = false;
         LinearLayout root = column(20);
-        root.addView(text("Paga online in sicurezza", 24, TEXT, true));
+        root.addView(hyperosHeader("Paga online", () -> showDetail(index)));
         root.addView(text("1) Apri il sito/app del negozio e vai al pagamento con carta.\n"
                 + "2) Copia qui numero, scadenza e intestatario e incollali nei campi.\n"
                 + "3) Il CVV (3 cifre sul retro) leggilo dalla carta vera e scrivilo solo "
@@ -990,14 +1063,11 @@ public class MainActivity extends Activity {
                 iv.setAdjustViewBounds(true);
                 root.addView(iv);
                 root.addView(text("QR con numero e scadenza: mostralo solo a te stesso, "
-                        + "mai a sconosciuti o siti.", 13, 0xFFB45309, false));
+                        + "mai a sconosciuti o siti.", 13, 0xFFFF9F0A, false));
                 qr.setEnabled(false);
             } catch (Exception e) { toast("QR non generabile"); }
         });
         root.addView(qr);
-        Button back = button("‹ Torna alla carta", false);
-        back.setOnClickListener(v -> showDetail(index));
-        root.addView(back);
         setContentView(scroll(root));
         handler.postDelayed(() -> { if (cards != null && !onListScreen) showDetail(index); },
                 REVEAL_MS);
@@ -1016,7 +1086,8 @@ public class MainActivity extends Activity {
     private void showNfc() {
         onListScreen = false;
         LinearLayout root = column(20);
-        root.addView(text("NFC", 24, TEXT, true));
+        root.addView(hyperosHeader("NFC",
+                () -> { stopNfcReader(); nfcWriteValue = null; showList(); }));
         boolean writing = nfcWriteValue != null;
         root.addView(text(writing
                 ? "Avvicina un tag NFC scrivibile al retro del telefono: ci scrivo il codice "
@@ -1076,9 +1147,6 @@ public class MainActivity extends Activity {
             } catch (Exception e) { toast("Salvataggio fallito"); }
         });
         if (!writing) root.addView(saveTag);
-        Button back = button("‹ Indietro", false);
-        back.setOnClickListener(v -> { stopNfcReader(); nfcWriteValue = null; showList(); });
-        root.addView(back);
         setContentView(scroll(root));
     }
 
@@ -1272,8 +1340,9 @@ public class MainActivity extends Activity {
         editColor = c != null ? parseColor(c.optString("color"), PALETTE[0]) : PALETTE[0];
 
         LinearLayout root = column(20);
-        root.addView(text(index >= 0 ? "Modifica carta" : "Nuova carta", 24, TEXT, true));
-        TextView warn = text(CVV_TEXT, 13, 0xFFB45309, false);
+        root.addView(hyperosHeader(index >= 0 ? "Modifica carta" : "Nuova carta",
+                () -> { if (editingIndex >= 0) showDetail(editingIndex); else showList(); }));
+        TextView warn = text(CVV_TEXT, 13, 0xFFFF9F0A, false);
         warn.setPadding(0, dp(6), 0, 0);
         root.addView(warn);
 
@@ -1382,7 +1451,7 @@ public class MainActivity extends Activity {
                 android.R.layout.simple_spinner_dropdown_item, items);
         s.setAdapter(a);
         s.setSelection(Math.max(0, selected));
-        s.setBackground(rounded(SURFACE, 16));
+        s.setBackground(rounded(SURFACE, 20));
         s.setPadding(dp(10), dp(8), dp(10), dp(8));
         LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
@@ -1398,7 +1467,7 @@ public class MainActivity extends Activity {
             GradientDrawable g = new GradientDrawable();
             g.setShape(GradientDrawable.OVAL);
             g.setColor(color);
-            if (color == editColor) g.setStroke(dp(3), Color.WHITE);
+            if (color == editColor) g.setStroke(dp(3), ACCENT);
             chip.setBackground(g);
             LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(dp(40), dp(40));
             p.rightMargin = dp(10);
@@ -1543,7 +1612,7 @@ public class MainActivity extends Activity {
         // l'OCR può durare più dell'auto-blocco: l'utente è presente
         handler.removeCallbacks(autoLock);
         handler.postDelayed(autoLock, 180_000);
-        AlertDialog progress = new AlertDialog.Builder(this)
+        AlertDialog progress = new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
                 .setTitle("Leggo la carta…")
                 .setMessage("OCR locale sul telefono (italiano+inglese), "
                         + "nessun dato viene inviato a server. "
@@ -1649,7 +1718,7 @@ public class MainActivity extends Activity {
         for (String k : OcrParse.ALL_KEYS) {
             if (!frontParsed.getOrDefault(k, "").isEmpty()) found++;
         }
-        new AlertDialog.Builder(this)
+        new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
                 .setTitle("Fronte letto ✓")
                 .setMessage("Ho riconosciuto " + found + " campi dal fronte. "
                         + "Ora gira la carta e scatta il retro: leggo anche "
@@ -1729,7 +1798,7 @@ public class MainActivity extends Activity {
         box.addView(useBackPhoto);
         ScrollView scroll = new ScrollView(this);
         scroll.addView(box);
-        new AlertDialog.Builder(this)
+        new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
                 .setTitle("Anteprima dati letti")
                 .setView(scroll)
                 .setPositiveButton("Usa questi dati", (d, w) ->
@@ -1794,7 +1863,7 @@ public class MainActivity extends Activity {
     }
 
     private void startImport() {
-        new AlertDialog.Builder(this)
+        new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
                 .setTitle("Importare un vault?")
                 .setMessage("Il portafoglio attuale verrà sostituito da quello importato. "
                         + "Servirà la password di quel vault per sbloccarlo.")
