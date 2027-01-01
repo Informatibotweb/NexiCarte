@@ -64,14 +64,20 @@ import javax.crypto.spec.GCMParameterSpec;
  * Nessun dato lascia il telefono; nessun CVV viene mai chiesto o salvato.
  */
 public class MainActivity extends Activity {
-    private static final int BG = 0xFF17102B;
-    private static final int SURFACE = 0xFF241845;
-    private static final int ACCENT = 0xFF8B5CF6;
-    private static final int ACCENT2 = 0xFF22D3EE;
-    private static final int TEXT = 0xFFF5F3FF;
-    private static final int MUTED = 0xFFB8B0D8;
-    private static final long AUTO_LOCK_MS = 60_000;
-    private static final long REVEAL_MS = 15_000;
+    // Token miuix HyperOS (APK Impostazioni Note 17): superficie chiara, card bianche
+    // raggio 24dp, primario #3482FF, raggio grande 36dp. Vedi assets/hyperos/ATTRIBUZIONE-XIAOMI.txt
+    private static final int BG = 0xFFF5F5F7;
+    private static final int SURFACE = 0xFFFFFFFF;
+    private static final int ACCENT = 0xFF3482FF;
+    private static final int ACCENT2 = 0xFF3482FF;
+    private static final int TEXT = 0xFF1A1A1A;
+    private static final int MUTED = 0xFF8A8A8E;
+    private static final long AUTO_LOCK_MS = 30_000;
+    private static final long REVEAL_MS = 10_000;
+    static final String CVV_TEXT = "Che cos'è il CVV? Sono le 3 cifre sul retro della carta "
+            + "di pagamento. Chi ha numero + scadenza + CVV può pagare online con la tua carta: "
+            + "per questo NexiCarte non lo chiede e non lo salva mai. Quando ti serve, "
+            + "leggilo dalla carta vera.";
     private static final int REQ_PHOTO_FRONT = 11, REQ_PHOTO_BACK = 12, REQ_SCAN = 13,
             REQ_EXPORT = 14, REQ_IMPORT = 15;
     private static final String BIO_ALIAS = "nexicarte_bio";
@@ -90,6 +96,8 @@ public class MainActivity extends Activity {
     private boolean externalFlow;     // picker/scanner aperti: non bloccare
     private boolean biometricShowing;
     private boolean busy;
+    private boolean onListScreen;
+    private Typeface fontNormal, fontMedium, fontSemibold;
 
     // stato schermata modifica
     private int editingIndex = -1;
@@ -114,7 +122,83 @@ public class MainActivity extends Activity {
     @Override
     protected void onPause() {
         super.onPause();
+        // Uscita immediata = blocco immediato: Home, recents, altra app, schermo spento.
+        // Al rientro serve sempre password o biometria. Eccezioni solo scanner/picker
+        // interni (externalFlow) e prompt biometrico in corso.
         if (cards != null && !externalFlow && !biometricShowing) lock();
+    }
+
+    @Override
+    protected void onStop() {
+        super.onStop();
+        if (cards != null && !externalFlow && !biometricShowing) lock();
+    }
+
+    @Override
+    public void onUserLeaveHint() {
+        super.onUserLeaveHint();
+        if (cards != null && !externalFlow && !biometricShowing) lock();
+    }
+
+    @Override
+    public void onBackPressed() {
+        if (cards != null && onListScreen) confirmExit();
+        else if (cards != null) showList();
+        else super.onBackPressed();
+    }
+
+    /** Uscita dalla lista: conferma con password o biometria, poi blocco + chiusura.
+     *  Android non permette di intercettare Home/recents: li' il blocco e' immediato
+     *  (onPause/onStop) e al rientro serve comunque lo sblocco. */
+    private void confirmExit() {
+        final EditText pw = field("Password per uscire", true);
+        AlertDialog.Builder b = new AlertDialog.Builder(this)
+                .setTitle("Uscire da NexiCarte?")
+                .setMessage("Conferma con la password: le carte si bloccano subito e per "
+                        + "rientrare servirà password o biometria.")
+                .setView(pw)
+                .setPositiveButton("Blocca ed esci", (d, w) -> {
+                    if (passwordMatches(pw.getText().toString())) {
+                        lock();
+                        finishAndRemoveTask();
+                    } else {
+                        toast("Password errata: non esco");
+                    }
+                })
+                .setNegativeButton("Resta", null);
+        if (biometricEnabled() && biometricAvailable()) {
+            b.setNeutralButton("Biometria", (d, w) -> promptBiometricAny(
+                    "Conferma uscita", "Impronta o volto per bloccare ed uscire",
+                    () -> { lock(); finishAndRemoveTask(); }));
+        }
+        b.show();
+    }
+
+    private boolean passwordMatches(String candidate) {
+        if (password == null || candidate == null) return false;
+        return java.security.MessageDigest.isEqual(
+                new String(password).getBytes(StandardCharsets.UTF_8),
+                candidate.getBytes(StandardCharsets.UTF_8));
+    }
+
+    /** Ri-autenticazione per azioni sensibili (mostra numero/codice): biometria se
+     *  attiva, altrimenti password. */
+    private void reauth(String title, Runnable onOk) {
+        if (biometricEnabled() && biometricAvailable()) {
+            promptBiometricAny(title, "Conferma con impronta o volto", onOk);
+            return;
+        }
+        final EditText pw = field("Password", true);
+        new AlertDialog.Builder(this)
+                .setTitle(title)
+                .setMessage("Per sicurezza conferma la password.")
+                .setView(pw)
+                .setPositiveButton("Conferma", (d, w) -> {
+                    if (passwordMatches(pw.getText().toString())) onOk.run();
+                    else toast("Password errata");
+                })
+                .setNegativeButton("Annulla", null)
+                .show();
     }
 
     @Override
@@ -127,6 +211,7 @@ public class MainActivity extends Activity {
     }
 
     private void lock() {
+        onListScreen = false;
         handler.removeCallbacks(autoLock);
         cards = null;
         if (password != null) { java.util.Arrays.fill(password, '\0'); password = null; }
@@ -136,6 +221,49 @@ public class MainActivity extends Activity {
 
     // ---------- helper UI ----------
     private int dp(int v) { return Math.round(v * getResources().getDisplayMetrics().density); }
+
+    private Typeface font(boolean bold) {
+        try {
+            if (bold) {
+                if (fontSemibold == null) fontSemibold = Typeface.createFromAsset(
+                        getAssets(), "hyperos/misans-semibold.ttf");
+                return fontSemibold;
+            }
+            if (fontNormal == null) fontNormal = Typeface.createFromAsset(
+                    getAssets(), "hyperos/misans-normal.ttf");
+            return fontNormal;
+        } catch (Exception e) {
+            return bold ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT;
+        }
+    }
+
+    /** Icona/illustrazione Xiaomi HyperOS vera da assets (mai foto ritagliate). */
+    private ImageView hyperosImage(String name, int sizeDp) {
+        ImageView iv = new ImageView(this);
+        try (InputStream in = getAssets().open("hyperos/" + name)) {
+            iv.setImageBitmap(BitmapFactory.decodeStream(in));
+        } catch (Exception ignored) {}
+        iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(dp(sizeDp), dp(sizeDp));
+        p.gravity = Gravity.CENTER_HORIZONTAL;
+        iv.setLayoutParams(p);
+        return iv;
+    }
+
+    /** Icona ROM bianca dentro cerchio primario HyperOS. */
+    private LinearLayout hyperosBadge(String name, int circleDp, int iconDp) {
+        LinearLayout wrap = new LinearLayout(this);
+        wrap.setGravity(Gravity.CENTER);
+        GradientDrawable g = new GradientDrawable();
+        g.setShape(GradientDrawable.OVAL);
+        g.setColor(ACCENT);
+        wrap.setBackground(g);
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(dp(circleDp), dp(circleDp));
+        p.gravity = Gravity.CENTER_HORIZONTAL;
+        wrap.setLayoutParams(p);
+        wrap.addView(hyperosImage(name, iconDp));
+        return wrap;
+    }
 
     private LinearLayout column(int padding) {
         LinearLayout l = new LinearLayout(this);
@@ -157,7 +285,7 @@ public class MainActivity extends Activity {
         t.setText(s);
         t.setTextSize(size);
         t.setTextColor(color);
-        if (bold) t.setTypeface(Typeface.DEFAULT_BOLD);
+        t.setTypeface(font(bold));
         return t;
     }
 
@@ -173,8 +301,9 @@ public class MainActivity extends Activity {
         b.setText(label);
         b.setAllCaps(false);
         b.setTextSize(16);
+        b.setTypeface(font(true));
         b.setTextColor(primary ? Color.WHITE : TEXT);
-        b.setBackground(rounded(primary ? ACCENT : SURFACE, 14));
+        b.setBackground(rounded(primary ? ACCENT : SURFACE, 999));
         LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, dp(52));
         p.topMargin = dp(10);
@@ -188,7 +317,8 @@ public class MainActivity extends Activity {
         e.setHintTextColor(MUTED);
         e.setTextColor(TEXT);
         e.setTextSize(16);
-        e.setBackground(rounded(SURFACE, 12));
+        e.setTypeface(font(false));
+        e.setBackground(rounded(SURFACE, 16));
         e.setPadding(dp(14), dp(12), dp(14), dp(12));
         if (passwordField) e.setInputType(InputType.TYPE_CLASS_TEXT
                 | InputType.TYPE_TEXT_VARIATION_PASSWORD);
@@ -214,15 +344,14 @@ public class MainActivity extends Activity {
     private void showLock(boolean createMode) {
         LinearLayout root = column(24);
         root.setGravity(Gravity.CENTER_HORIZONTAL);
-        TextView logo = text("💳", 56, TEXT, false);
-        logo.setGravity(Gravity.CENTER);
-        root.addView(logo);
+        root.addView(hyperosImage("privacy_password_file.webp", 120));
         TextView title = text("NexiCarte", 30, TEXT, true);
         title.setGravity(Gravity.CENTER);
         root.addView(title);
         TextView sub = text(createMode
                 ? "Crea il tuo portafoglio cifrato.\nLa password non può essere recuperata: conservala bene."
-                : "Inserisci la password per sbloccare le tue carte.",
+                : "Inserisci la password per sbloccare le tue carte.\n"
+                        + "Ogni uscita dall'app blocca tutto subito.",
                 15, MUTED, false);
         sub.setGravity(Gravity.CENTER);
         sub.setPadding(0, dp(8), 0, dp(16));
@@ -264,8 +393,7 @@ public class MainActivity extends Activity {
             imp.setOnClickListener(v -> startImport());
             root.addView(imp);
         }
-        TextView warn = text("⚠️ Non salvare mai il CVV (le 3 cifre sul retro): NexiCarte non lo chiede e non lo memorizza.",
-                13, 0xFFFBBF24, false);
+        TextView warn = text(CVV_TEXT, 13, 0xFFB45309, false);
         warn.setPadding(0, dp(20), 0, 0);
         root.addView(warn);
         setContentView(scroll(root));
@@ -345,12 +473,14 @@ public class MainActivity extends Activity {
 
     // ---------- lista ----------
     private void showList() {
+        onListScreen = true;
         LinearLayout root = column(20);
+        root.addView(hyperosBadge("qt-wallet.png", 56, 34));
         root.addView(text("Le mie carte", 26, TEXT, true));
         root.addView(text(cards.length() == 0
                 ? "Nessuna carta ancora. Aggiungi la prima!"
                 : cards.length() + (cards.length() == 1 ? " carta" : " carte")
-                        + " · si blocca da solo dopo 1 minuto",
+                        + " · blocco immediato a ogni uscita, auto-blocco 30s",
                 14, MUTED, false));
 
         for (int i = 0; i < cards.length(); i++) {
@@ -363,7 +493,7 @@ public class MainActivity extends Activity {
             GradientDrawable g = new GradientDrawable(
                     GradientDrawable.Orientation.TL_BR,
                     new int[]{color, darken(color)});
-            g.setCornerRadius(dp(18));
+            g.setCornerRadius(dp(24));
             card.setBackground(g);
             card.setPadding(dp(18), dp(16), dp(18), dp(16));
             LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(
@@ -411,6 +541,7 @@ public class MainActivity extends Activity {
 
     // ---------- dettaglio ----------
     private void showDetail(int index) {
+        onListScreen = false;
         JSONObject c = cards.optJSONObject(index);
         if (c == null) { showList(); return; }
         LinearLayout root = column(20);
@@ -426,23 +557,31 @@ public class MainActivity extends Activity {
         TextView num = text(maskNumber(c.optString("number")), 20, TEXT, true);
         root.addView(num);
         final boolean[] shown = {false};
-        Button reveal = button("Mostra numero (15 secondi)", false);
+        Button reveal = button("Mostra numero (10 secondi, con conferma)", false);
         Runnable hide = () -> {
             shown[0] = false;
             num.setText(maskNumber(c.optString("number")));
-            reveal.setText("Mostra numero (15 secondi)");
+            reveal.setText("Mostra numero (10 secondi, con conferma)");
         };
         reveal.setOnClickListener(v -> {
             if (shown[0]) { handler.removeCallbacks(hide); hide.run(); }
             else {
-                shown[0] = true;
-                num.setText(groupNumber(c.optString("number")));
-                reveal.setText("Nascondi numero");
-                handler.postDelayed(hide, REVEAL_MS);
+                reauth("Mostra numero", () -> {
+                    shown[0] = true;
+                    num.setText(groupNumber(c.optString("number")));
+                    reveal.setText("Nascondi numero");
+                    handler.removeCallbacks(hide);
+                    handler.postDelayed(hide, REVEAL_MS);
+                });
             }
         });
         if (!c.optString("number").isEmpty()) root.addView(reveal);
         addDetailRow(root, "Scadenza", c.optString("expiry"));
+        if ("payment".equals(c.optString("type"))) {
+            TextView cvv = text(CVV_TEXT, 13, 0xFFB45309, false);
+            cvv.setPadding(0, dp(12), 0, 0);
+            root.addView(cvv);
+        }
         addDetailRow(root, "Note", c.optString("notes"));
         addDetailRow(root, "Codice a barre", c.optString("barcodeValue"));
 
@@ -453,14 +592,15 @@ public class MainActivity extends Activity {
 
         if (!barcodeValueOf(c).isEmpty()) {
             Button show = button("Mostra codice a tutto schermo", true);
-            show.setOnClickListener(v -> showBarcodeFullscreen(c, index));
+            show.setOnClickListener(v -> reauth("Mostra codice",
+                    () -> showBarcodeFullscreen(c, index)));
             root.addView(show);
         }
         Button edit = button("Modifica", false);
         edit.setOnClickListener(v -> showEdit(index));
         root.addView(edit);
         Button del = button("Elimina carta", false);
-        del.setTextColor(0xFFFCA5A5);
+        del.setTextColor(0xFFDC2626);
         del.setOnClickListener(v -> new AlertDialog.Builder(this)
                 .setTitle("Eliminare questa carta?")
                 .setMessage("L'operazione non può essere annullata.")
@@ -567,6 +707,7 @@ public class MainActivity extends Activity {
 
     // ---------- aggiungi / modifica ----------
     private void showEdit(int index) {
+        onListScreen = false;
         editingIndex = index;
         JSONObject c = index >= 0 ? cards.optJSONObject(index) : null;
         photoFront = c != null ? c.optString("frontPhoto") : "";
@@ -575,8 +716,7 @@ public class MainActivity extends Activity {
 
         LinearLayout root = column(20);
         root.addView(text(index >= 0 ? "Modifica carta" : "Nuova carta", 24, TEXT, true));
-        TextView warn = text("⚠️ Non inserire mai il CVV (le 3 cifre sul retro).",
-                13, 0xFFFBBF24, false);
+        TextView warn = text(CVV_TEXT, 13, 0xFFB45309, false);
         warn.setPadding(0, dp(6), 0, 0);
         root.addView(warn);
 
@@ -661,7 +801,7 @@ public class MainActivity extends Activity {
                 android.R.layout.simple_spinner_dropdown_item, items);
         s.setAdapter(a);
         s.setSelection(Math.max(0, selected));
-        s.setBackground(rounded(SURFACE, 12));
+        s.setBackground(rounded(SURFACE, 16));
         s.setPadding(dp(10), dp(8), dp(10), dp(8));
         LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
@@ -976,6 +1116,36 @@ public class MainActivity extends Activity {
                         biometricShowing = false;
                         if (code != BiometricPrompt.BIOMETRIC_ERROR_USER_CANCELED
                                 && code != 13 /* pulsante negativo */) {
+                            toast("Biometria: " + msg);
+                        }
+                    }
+                });
+    }
+
+    /** Prompt biometrico di conferma (senza CryptoObject): per reveal/uscita. */
+    private void promptBiometricAny(String title, String subtitle, Runnable onOk) {
+        if (Build.VERSION.SDK_INT < 28) { toast("Biometria non supportata"); return; }
+        biometricShowing = true;
+        BiometricPrompt prompt = new BiometricPrompt.Builder(this)
+                .setTitle(title)
+                .setSubtitle(subtitle)
+                .setNegativeButton("Annulla", getMainExecutor(),
+                        (dialog, which) -> biometricShowing = false)
+                .build();
+        prompt.authenticate(new CancellationSignal(), getMainExecutor(),
+                new BiometricPrompt.AuthenticationCallback() {
+                    @Override
+                    public void onAuthenticationSucceeded(
+                            BiometricPrompt.AuthenticationResult result) {
+                        biometricShowing = false;
+                        onOk.run();
+                    }
+
+                    @Override
+                    public void onAuthenticationError(int code, CharSequence msg) {
+                        biometricShowing = false;
+                        if (code != BiometricPrompt.BIOMETRIC_ERROR_USER_CANCELED
+                                && code != 13) {
                             toast("Biometria: " + msg);
                         }
                     }
