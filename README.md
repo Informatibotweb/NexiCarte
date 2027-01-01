@@ -51,3 +51,10 @@ Codice senza segreti. Librerie: ZXing (Apache-2.0) su Android; librerie web vend
 ## 1.6.0 — fix salvataggio + riconoscitore tipo tessera
 - **Bug corretto (segnalato da Mattia)**: dopo aver salvato un documento la lista non caricava. Causa: auto-blocco/uscita durante la cifratura azzeravano password e carte mentre il salvataggio scriveva. Ora durante la scrittura il blocco è rimandato, c'è l'indicatore «Salvo e ricarico…», il vault viene **riletto dal disco e decifrato per verifica** e la lista viene ricaricata dal vault verificato (Android e web; sul web ricerca/filtro vengono azzerati così la carta salvata si vede subito).
 - **Riconoscitore automatico tipo tessera/carta**: da OCR, barcode e foto riconosce identità CIE, sanitaria (anche dal solo barcode da 20 cifre), patente (anche dalla tabella categorie sul retro), credito, debito (Bancomat/Maestro/Visa Debit non diventano credito), gift card e altro, con **confidenza e motivi** mostrati in anteprima («Tipo riconosciuto: … Perché: …»). Visa/Mastercard senza scritta credito/debito restano «pagamento» generico con circuito dal numero (BIN), senza inventare. Conferma/correzione sempre nel modulo prima di salvare.
+
+## 1.7.0 — grafica vera HyperOS 4 (tema scuro Calcolatrice)
+- Dalle foto di Mattia (Calcolatrice HyperOS 4) e dai token miuix degli APK Xiaomi Note 17/Calcolatrice 17.3.9: fondo nero, card `#242424` raggio 24, container `#2C2C2C`, primario scuro `#4788FF`, testo `#F2FFFFFF`, MiSans.
+- **Pulsante indietro rotondo** grigio scuro con freccia bianca e titolo centrato (dettaglio, modifica, paga online, NFC; sul web nei dialoghi).
+- **Segmented pillola Documenti/Pagamenti** come Calcolatrice/Convertitore: contenitore `#242424`, indicatore `#3D3D3D` che scorre animato.
+- Selezionato in blu HyperOS con spunta ✓ (tipo carta, filtri web, colore scelto). Dialoghi scuri raggio 36.
+- Vault/sicurezza/OCR invariati e compatibili con 1.0–1.6.
