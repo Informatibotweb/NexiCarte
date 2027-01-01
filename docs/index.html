@@ -397,7 +397,8 @@ dialog::backdrop{background:rgba(0,0,0,.7)}
       <span class="countdown" id="revealCountdown" hidden></span>
     </div>
     <div class="row" style="margin-top:10px">
-      <button type="button" class="primary" id="payBtn" hidden>💳 Paga online in sicurezza</button>
+      <button type="button" class="primary" id="pagaBtn" hidden>📶 Paga (Wallet NFC)</button>
+      <button type="button" id="payBtn" hidden>💳 Paga online in sicurezza</button>
       <button type="button" id="nfcWriteBtn" hidden>📶 Scrivi codice su tag NFC</button>
       <button type="button" id="walletBtn" hidden>👛 Aggiungi a Google Wallet / apri Wallet</button>
     </div>
@@ -936,6 +937,7 @@ function openDetail(id) {
   $("revealBtn").hidden = !(c.number || (c.barcodeValue && c.barcodeFormat));
   $("payBtn").hidden = !(PAYABLE_TYPES.includes(c.type) && c.number);
   $("walletBtn").hidden = $("payBtn").hidden;
+  $("pagaBtn").hidden = $("payBtn").hidden;
   $("nfcWriteBtn").hidden = !(c.barcodeValue || c.number);
   hidePay();
   const photos = [];
@@ -1728,6 +1730,17 @@ function init() {
   });
   $("revealBtn").addEventListener("click", reveal);
   $("payBtn").addEventListener("click", payOnline);
+  $("pagaBtn").addEventListener("click", () => {
+    /* Clic Paga = subito Google Wallet (app Android via intent, fallback web).
+       Nessun dato carta inviato: il token lo emette solo la banca. */
+    const isAndroid = /Android/i.test(navigator.userAgent);
+    if (isAndroid) {
+      location.href = "intent://#Intent;package=com.google.android.apps.walletnfcrel;" +
+        "S.browser_fallback_url=" + encodeURIComponent("https://wallet.google/") + ";end";
+    } else {
+      window.open("https://wallet.google/", "_blank", "noopener");
+    }
+  });
   $("walletBtn").addEventListener("click", () => {
     /* NexiCarte non invia nessun dato carta: solo la banca emittente può
        fare push provisioning certificato verso Google Wallet. */
