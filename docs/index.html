@@ -557,6 +557,8 @@ let revealTick = null;
 let lastActivity = Date.now();
 let lockTick = null;
 let scanStream = null;
+let saving = false;      // salvataggio in corso: niente blocco
+let pendingLock = false; // uscita richiesta durante il salvataggio
 let scanLoop = null;
 
 const KIND_LABEL = {
@@ -665,10 +667,32 @@ function readStoredVault() {
     return validateVaultObject(v) ? null : v;
   } catch (e) { return null; }
 }
+async function decryptWithKey(key, vault) {
+  const pt = await crypto.subtle.decrypt(
+    { name: "AES-GCM", iv: b64decode(vault.iv) }, key, b64decode(vault.ct));
+  const data = JSON.parse(dec.decode(pt));
+  if (!data || !Array.isArray(data.cards)) throw new Error("formato");
+  return data.cards.map(normalizeCard);
+}
 async function persist() {
-  const vault = await encryptVault(vaultKey, vaultMeta.salt, ITER, cards);
-  localStorage.setItem(LS_KEY, JSON.stringify(vault));
-  vaultMeta.iter = ITER;
+  if (saving) throw new Error("salvataggio già in corso");
+  saving = true;
+  try {
+    const expected = cards.length;
+    const vault = await encryptVault(vaultKey, vaultMeta.salt, ITER, cards);
+    localStorage.setItem(LS_KEY, JSON.stringify(vault));
+    vaultMeta.iter = ITER;
+    // Verifica reale: rileggi da localStorage e decifra. La lista viene
+    // ricaricata dal vault verificato, non dalla memoria.
+    const reread = readStoredVault();
+    if (!reread) throw new Error("vault non rileggibile");
+    const verified = await decryptWithKey(vaultKey, reread);
+    if (verified.length !== expected) throw new Error("verifica salvataggio fallita");
+    cards = verified;
+  } finally {
+    saving = false;
+    if (pendingLock) { pendingLock = false; lock(); }
+  }
 }
 
 /* ---------- utilità UI ---------- */
@@ -731,6 +755,9 @@ function showApp() {
   touchActivity();
 }
 function lock() {
+  // Bug 1.5.0: blocco (blur/auto-lock) durante la cifratura lasciava la
+  // lista vuota/non caricata dopo il salvataggio. Rimanda a fine scrittura.
+  if (saving) { pendingLock = true; return; }
   stopScan();
   stopOcr();
   hideReveal();
@@ -1179,7 +1206,15 @@ async function startScan() {
         $("fBarcodeValue").value = found[0].rawValue;
         const fmt = SCAN_FORMATS[found[0].format];
         if (fmt) $("fBarcodeFormat").value = fmt;
-        $("scanHint").textContent = "Codice letto dalla fotocamera: controlla il valore prima di salvare.";
+        const det = window.NexiOcrParse.detectType("", found[0].rawValue, "");
+        if (det.confidence >= 70 && KIND_LABEL[det.type]) {
+          $("fType").value = det.type;
+          if (det.type === "health" && !$("fTitle").value.trim()) $("fTitle").value = "Carta sanitaria";
+          $("scanHint").textContent = "Codice letto. Tipo riconosciuto: " +
+            KIND_LABEL[det.type] + " (" + det.confidence + "%): controlla prima di salvare.";
+        } else {
+          $("scanHint").textContent = "Codice letto dalla fotocamera: controlla il valore prima di salvare.";
+        }
         stopScan();
         $("scanDlg").close();
         return;
@@ -1307,7 +1342,7 @@ async function ocrFromFile(file, side) {
     const { data } = await worker.recognize(blob || file);
     const typeHint = side === 2 && guidedFront && guidedFront.parsed.type
       ? guidedFront.parsed.type : $("fType").value;
-    const parsed = window.NexiOcrParse.parseOcrText(data.text || "", typeHint);
+    const parsed = window.NexiOcrParse.parseOcrText(data.text || "", typeHint, barcodeValue);
     if (barcodeValue) {
       if (parsed.barcodeValue && parsed.barcodeValue !== barcodeValue &&
           !barcodeOther) barcodeOther = parsed.barcodeValue;
@@ -1364,6 +1399,16 @@ async function ocrFromFile(file, side) {
 function showOcrPreview(parsed, rawText, confidence) {
   const labels = window.NexiOcrParse.FIELD_LABELS;
   const rows = [];
+  if (parsed.type) {
+    const tc = parsed.confidence && parsed.confidence.type;
+    rows.push("<dt>🔎 Tipo riconosciuto</dt><dd>" +
+      esc(KIND_ICON[parsed.type] + " " + (KIND_LABEL[parsed.type] || parsed.type)) +
+      (tc ? " (" + tc + "%)" : "") +
+      (parsed.typeReasons && parsed.typeReasons.length
+        ? "<br><span class=\"small muted\">Perché: " +
+          esc(parsed.typeReasons.join(", ")) + "</span>" : "") +
+      "<br><span class=\"small muted\">Se è sbagliato, correggilo nel modulo.</span></dd>");
+  }
   for (const k of window.NexiOcrParse.ALL_KEYS) {
     if (!parsed[k]) continue;
     const value = k === "type" ? (KIND_LABEL[parsed[k]] || parsed[k]) : parsed[k];
@@ -1656,7 +1701,15 @@ function init() {
     }
     setBusy($("saveCardBtn"), false, "Salva carta cifrata");
     $("formDlg").close();
+    // La carta salvata deve vedersi subito: azzera ricerca/filtro che
+    // potevano nasconderla e ricarica la lista dal vault verificato.
+    filter = "all";
+    $("searchInput").value = "";
+    document.querySelectorAll("[data-filter]").forEach((b) =>
+      b.setAttribute("aria-pressed", b.getAttribute("data-filter") === "all" ? "true" : "false"));
     renderList();
+    touchActivity();
+    showArchiveOk("Carta salvata ✓ e ricaricata dal portafoglio cifrato.");
   });
 
   $("exportBtn").addEventListener("click", exportVault);

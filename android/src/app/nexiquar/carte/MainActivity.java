@@ -130,6 +130,9 @@ public class MainActivity extends Activity {
     private boolean externalFlow;     // picker/scanner aperti: non bloccare
     private boolean biometricShowing;
     private boolean busy;
+    private boolean saving;           // salvataggio in corso: niente blocco
+    private boolean pendingLock;      // uscita richiesta durante il salvataggio
+    private AlertDialog saveProgress;
     private boolean onListScreen;
     private boolean nfcReaderActive;
     private String nfcWriteValue; // se non null: prossimo tag = scrittura NDEF
@@ -281,6 +284,11 @@ public class MainActivity extends Activity {
     }
 
     private void lock() {
+        // Bug 1.5.0: l'auto-blocco (30s) o un'uscita durante la cifratura
+        // azzeravano password/carte mentre save() scriveva: la lista non
+        // caricava più e il vault rischiava di essere cifrato con password
+        // azzerata. Durante il salvataggio il blocco è rimandato a fine scrittura.
+        if (saving) { pendingLock = true; return; }
         stopNfcReader();
         nfcWriteValue = null;
         clearSensitiveClipboard();
@@ -550,10 +558,31 @@ public class MainActivity extends Activity {
         handler.postDelayed(autoLock, AUTO_LOCK_MS);
     }
 
-    /** Ricifra e salva il vault (in background). */
+    /** Ricifra, salva e RILEGGE il vault per verificare che la carta ci sia
+     *  davvero prima di mostrare la lista. Durante la scrittura niente
+     *  auto-blocco/uscita: il blocco viene rimandato (pendingLock). */
     private void save(Runnable after) {
-        final JSONArray snapshot = cards;
-        final char[] pw = password;
+        if (cards == null || password == null) { toast("Portafoglio bloccato"); return; }
+        if (saving) { toast("Salvataggio già in corso…"); return; }
+        saving = true;
+        handler.removeCallbacks(autoLock);
+        final JSONArray snapshot;
+        final char[] pw = password.clone();
+        try {
+            snapshot = new JSONArray(cards.toString());
+        } catch (Exception e) {
+            saving = false;
+            toast("Salvataggio fallito");
+            return;
+        }
+        try {
+            saveProgress = new AlertDialog.Builder(this)
+                    .setTitle("Salvo e ricarico…")
+                    .setMessage("Cifro il portafoglio e verifico che la carta "
+                            + "sia salvata davvero. Non chiudere l'app.")
+                    .setCancelable(false)
+                    .show();
+        } catch (Exception ignored) { saveProgress = null; }
         io.execute(() -> {
             try {
                 String plain = new JSONObject().put("cards", snapshot).toString();
@@ -564,15 +593,40 @@ public class MainActivity extends Activity {
                     Files.write(vaultFile.toPath(), vault.getBytes(StandardCharsets.UTF_8));
                     tmp.delete();
                 }
-                if (after != null) runOnUiThread(after);
+                // Verifica reale: rileggi dal disco e decifra. Se qui fallisce,
+                // non fingiamo "salvata": restiamo sul modulo con errore chiaro.
+                String reread = new String(Files.readAllBytes(vaultFile.toPath()),
+                        StandardCharsets.UTF_8);
+                String plain2 = Vault.decrypt(pw, reread);
+                JSONArray verified = new JSONObject(plain2).optJSONArray("cards");
+                if (verified == null || verified.length() != snapshot.length()) {
+                    throw new Exception("verifica salvataggio fallita");
+                }
+                runOnUiThread(() -> {
+                    saving = false;
+                    java.util.Arrays.fill(pw, '\0');
+                    if (saveProgress != null) { saveProgress.dismiss(); saveProgress = null; }
+                    if (pendingLock) { pendingLock = false; lock(); return; }
+                    cards = verified; // lista ricaricata dal vault verificato
+                    armAutoLock();
+                    if (after != null) after.run();
+                });
             } catch (Exception e) {
-                runOnUiThread(() -> toast("Salvataggio fallito"));
+                runOnUiThread(() -> {
+                    saving = false;
+                    java.util.Arrays.fill(pw, '\0');
+                    if (saveProgress != null) { saveProgress.dismiss(); saveProgress = null; }
+                    if (pendingLock) { pendingLock = false; lock(); return; }
+                    armAutoLock();
+                    toast("Salvataggio fallito: carta NON salvata, riprova");
+                });
             }
         });
     }
 
     // ---------- lista ----------
     private void showList() {
+        if (cards == null) { showLock(!vaultFile.exists()); return; }
         onListScreen = true;
         LinearLayout root = column(20);
         root.addView(hyperosBadge("qt-wallet.png", 56, 34));
@@ -728,6 +782,7 @@ public class MainActivity extends Activity {
     // ---------- dettaglio ----------
     private void showDetail(int index) {
         onListScreen = false;
+        if (cards == null) { showLock(!vaultFile.exists()); return; }
         JSONObject c = cards.optJSONObject(index);
         if (c == null) { showList(); return; }
         LinearLayout root = column(20);
@@ -1376,7 +1431,7 @@ public class MainActivity extends Activity {
             c.put("color", String.format("#%06X", editColor & 0xFFFFFF));
             if (editingIndex < 0) cards.put(c);
             final int idx = editingIndex >= 0 ? editingIndex : cards.length() - 1;
-            save(() -> { toast("Carta salvata"); showDetail(idx); });
+            save(() -> { editingIndex = -1; toast("Carta salvata ✓"); showList(); });
         } catch (Exception e) {
             toast("Salvataggio fallito");
         }
@@ -1544,7 +1599,7 @@ public class MainActivity extends Activity {
                 progress.dismiss();
                 if (cards == null) return; // bloccato nel frattempo
                 armAutoLock();
-                java.util.Map<String, String> parsed = OcrParse.parse(fRaw, typeHint);
+                java.util.Map<String, String> parsed = OcrParse.parse(fRaw, typeHint, fBarcode);
                 if (!fBarcode.isEmpty()) {
                     // codice letto dalla foto: affidabilità massima; se l'OCR
                     // ne aveva trovato un altro, resta come altro codice
@@ -1624,6 +1679,15 @@ public class MainActivity extends Activity {
                                 int confidence, String barcodeFormat,
                                 String frontDataUrl, String backDataUrl) {
         StringBuilder sb = new StringBuilder();
+        String recognizedType = parsed.getOrDefault("type", "");
+        if (!recognizedType.isEmpty()) {
+            sb.append("🔎 Tipo riconosciuto: ").append(typeLabel(recognizedType));
+            int tc = OcrParse.confOf(parsed, "type");
+            if (tc > 0) sb.append(" (").append(tc).append("%)");
+            String why = parsed.getOrDefault("_typeReasons", "");
+            if (!why.isEmpty()) sb.append("\nPerché: ").append(why);
+            sb.append("\nSe è sbagliato, correggilo nel modulo prima di salvare.\n\n");
+        }
         boolean any = false;
         for (String k : OcrParse.ALL_KEYS) {
             String v = parsed.get(k);
@@ -1787,6 +1851,20 @@ public class MainActivity extends Activity {
                 String format = data.getStringExtra("format");
                 if (value != null && fBarcode != null) {
                     fBarcode.setText(value);
+                    java.util.Map<String, String> det =
+                            OcrParse.detectType("", value, "");
+                    int dti = indexOf(TYPE_VALUES, det.get("type"));
+                    if (dti >= 0 && Integer.parseInt(det.get("conf")) >= 70
+                            && fType != null) {
+                        fType.setSelection(dti);
+                        if (fTitle != null
+                                && fTitle.getText().toString().trim().isEmpty()
+                                && det.get("type").equals("health")) {
+                            fTitle.setText("Carta sanitaria");
+                        }
+                        toast("Tipo riconosciuto: " + typeLabel(det.get("type"))
+                                + " (" + det.get("conf") + "%)");
+                    }
                     int fi = indexOf(FORMAT_VALUES, format);
                     if (fi >= 0 && fFormat != null) fFormat.setSelection(fi);
                     toast("Codice letto: " + value);
@@ -1883,7 +1961,16 @@ public class MainActivity extends Activity {
             int comma = dataUrl.indexOf(',');
             String b64 = comma >= 0 ? dataUrl.substring(comma + 1) : dataUrl;
             byte[] bytes = Base64.decode(b64, Base64.DEFAULT);
-            return BitmapFactory.decodeByteArray(bytes, 0, bytes.length);
+            BitmapFactory.Options bounds = new BitmapFactory.Options();
+            bounds.inJustDecodeBounds = true;
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.length, bounds);
+            int sample = 1;
+            while (Math.max(bounds.outWidth, bounds.outHeight) / (sample * 2) >= 900) {
+                sample *= 2;
+            }
+            BitmapFactory.Options opts = new BitmapFactory.Options();
+            opts.inSampleSize = sample;
+            return BitmapFactory.decodeByteArray(bytes, 0, bytes.length, opts);
         } catch (Exception e) {
             return null;
         }

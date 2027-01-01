@@ -336,7 +336,106 @@ final class OcrParse {
         return String.join("\n", lines);
     }
 
+
+    static String circuitFromBin(String digits) {
+        String d = digits == null ? "" : digits.replaceAll("[^0-9]", "");
+        if (d.startsWith("4")) return "Visa";
+        if (d.matches("^(5[1-5]|2[2-7]).*")) return "Mastercard";
+        if (d.matches("^3[47].*")) return "American Express";
+        if (d.matches("^(6759|676[1-3]|5018|5020|5038|6304|5893).*")) return "Maestro";
+        if (d.startsWith("35")) return "JCB";
+        if (d.startsWith("62")) return "UnionPay";
+        return "";
+    }
+
+    /** Riconoscitore tipo tessera/carta a punteggio (parole, barcode, CF,
+     *  MRZ, categorie, circuito/BIN). Ritorna type/conf/reasons/circuit. */
+    static Map<String, String> detectType(String rawText, String barcodeValue,
+                                          String typeHint) {
+        String upper = scrubSensitive(rawText == null ? "" : rawText).toUpperCase();
+        String barcode = barcodeValue == null ? "" : barcodeValue.replaceAll("\\s", "");
+        Map<String, Integer> scores = new LinkedHashMap<>();
+        Map<String, List<String>> reasons = new LinkedHashMap<>();
+        java.util.function.BiConsumer<String, Object[]> add = (type, a) -> {
+            scores.put(type, scores.getOrDefault(type, 0) + (Integer) a[0]);
+            reasons.computeIfAbsent(type, k -> new ArrayList<>()).add((String) a[1]);
+        };
+        if (has(upper, "PATENTE|DRIVING LICEN[CS]E|PERMIS DE CONDUIRE")) add.accept("license", new Object[]{62, "scritta «Patente»"});
+        if (has(upper, "\\b4[ABC]\\b") && has(upper, "\\b9\\b")) add.accept("license", new Object[]{24, "campi patente 4a/4b/9"});
+        if (has(upper, "(?m)^(AM|A1|A2|A|B1|B|C1E|C1|CE|C|D1E|D1|DE|D|BE)\\b.*\\d{2}[\\/.\\-]\\d{2}[\\/.\\-]\\d{4}")) add.accept("license", new Object[]{34, "tabella categorie patente"});
+        if (has(upper, "CARTA D.?IDENTIT|IDENTITY CARD|CARTE D.?IDENTIT")) add.accept("identity", new Object[]{62, "scritta «Carta d’identità»"});
+        if (has(upper, "\\bCIE\\b") && has(upper, "REPUBBLICA ITALIANA|MINISTERO DELL.?INTERNO")) add.accept("identity", new Object[]{48, "CIE / Repubblica Italiana"});
+        if (upper.replaceAll("\\s", "").contains("I<ITA") || upper.replaceAll("\\s", "").contains("IDITA")) add.accept("identity", new Object[]{55, "MRZ carta d’identità"});
+        if (upper.contains("COMUNE DI") && has(upper, "STATURA|OCCHI|CAPELLI")) add.accept("identity", new Object[]{30, "Comune + statura/occhi/capelli"});
+        if (has(upper, "TESSERA SANITARIA|CARTA REGIONALE DEI SERVIZI|EUROPEAN HEALTH")) add.accept("health", new Object[]{62, "scritta «Tessera sanitaria»"});
+        if (upper.contains("CODICE FISCALE")) add.accept("health", new Object[]{30, "etichetta codice fiscale"});
+        if (barcode.matches("80\\d{18}")) add.accept("health", new Object[]{58, "barcode tessera sanitaria (20 cifre)"});
+        if (has(upper, "\\bASL\\b") && !findCf(upper).isEmpty()) add.accept("health", new Object[]{26, "ASL + codice fiscale"});
+        if (has(upper, "GIFT ?CARD|CARTA REGALO|BUONO (?:ACQUISTO|REGALO)|GIFT VOUCHER")) add.accept("gift", new Object[]{62, "scritta «Gift card / Carta regalo»"});
+        if (has(upper, "(SALDO|BALANCE|VALORE)[:\\s]*€?\\s*\\d") && !barcode.isEmpty()) add.accept("gift", new Object[]{18, "saldo + barcode"});
+        if (has(upper, "\\bDEBIT\\b|CARTA DI DEBITO|BANCOMAT|PAGOBANCOMAT|V ?PAY|MAESTRO")) add.accept("debit", new Object[]{58, "scritta debito/Bancomat/Maestro"});
+        if (has(upper, "CREDIT CARD|CARTA DI CREDITO|\\bCREDIT\\b")) add.accept("credit", new Object[]{60, "scritta «Carta di credito»"});
+        if (has(upper, "AMERICAN EXPRESS|\\bAMEX\\b")) add.accept("credit", new Object[]{42, "American Express"});
+        String payNum = "";
+        Matcher pm = Pattern.compile("(?:\\d[ \\-]?){12,18}\\d").matcher(upper.replaceAll("[OQ]", "0"));
+        while (pm.find()) {
+            String d = pm.group().replaceAll("[^0-9]", "");
+            if (d.length() >= 13 && d.length() <= 19 && luhn(d) && !d.matches("80\\d{18}")) { payNum = d; break; }
+        }
+        String circuitWord = group(upper, "\\b(VISA|MASTERCARD|MAESTRO|AMERICAN EXPRESS|AMEX|PAGOBANCOMAT|BANCOMAT|CIRRUS|UNIONPAY|JCB)\\b");
+        if (!payNum.isEmpty()) {
+            add.accept("payment", new Object[]{46, "numero carta valido (Luhn)"});
+            String bin = circuitFromBin(payNum);
+            if (!bin.isEmpty()) add.accept("payment", new Object[]{10, "circuito dal numero: " + bin});
+        }
+        if (!circuitWord.isEmpty() && !scores.containsKey("debit") && !scores.containsKey("credit")) {
+            add.accept("payment", new Object[]{30, "circuito " + circuitWord});
+        }
+        if (upper.contains("REPUBBLICA ITALIANA") && !scores.containsKey("identity")
+                && !scores.containsKey("license") && !scores.containsKey("health")) {
+            add.accept("identity", new Object[]{22, "Repubblica Italiana"});
+        }
+        if (typeHint != null && scores.containsKey(typeHint)) {
+            add.accept(typeHint, new Object[]{6, "tipo già scelto nel modulo"});
+        }
+        Map<String, String> out = new LinkedHashMap<>();
+        String circuit = !circuitWord.isEmpty()
+                ? titleCaseName(circuitWord.equals("AMEX") ? "American Express" : circuitWord)
+                : circuitFromBin(payNum);
+        out.put("circuit", circuit);
+        if (scores.isEmpty()) {
+            boolean hint = typeHint != null && !typeHint.isEmpty();
+            out.put("type", hint ? typeHint : "other");
+            out.put("conf", hint ? "50" : "40");
+            out.put("reasons", hint ? "tipo già scelto nel modulo" : "nessun segnale certo: controlla tu");
+            return out;
+        }
+        String best = null;
+        for (Map.Entry<String, Integer> e : scores.entrySet()) {
+            if (best == null || e.getValue() > scores.get(best)) best = e.getKey();
+        }
+        if (best.equals("debit") || best.equals("credit") || best.equals("gift")) {
+            scores.remove("payment");
+        }
+        int top = scores.get(best), second = 0;
+        for (Map.Entry<String, Integer> e : scores.entrySet()) {
+            if (!e.getKey().equals(best)) second = Math.max(second, e.getValue());
+        }
+        int conf = Math.max(45, Math.min(98,
+                (int) Math.round(52 + top * 0.55 - Math.max(0, second - 18) * 0.35)));
+        if (top >= 58 && top - second >= 25) conf = Math.max(conf, 94);
+        out.put("type", best);
+        out.put("conf", String.valueOf(conf));
+        out.put("reasons", String.join(", ", reasons.getOrDefault(best, new ArrayList<>())));
+        return out;
+    }
+
     static Map<String, String> parse(String rawText, String typeHint) {
+        return parse(rawText, typeHint, "");
+    }
+
+    static Map<String, String> parse(String rawText, String typeHint,
+                                     String barcodeHint) {
         String text = scrubSensitive(rawText == null ? "" : rawText).replace("\r", "");
         String upper = text.toUpperCase();
         List<String> lines = new ArrayList<>();
@@ -351,20 +450,15 @@ final class OcrParse {
         out.put("notes", "");
         out.put("_conflicts", "");
 
-        // --- tipo documento ---
-        String type = "";
-        int typeConf = 0;
-        if (has(upper, "PATENTE|DRIVING LICEN[CS]E")) { type = "license"; typeConf = 96; }
-        else if (has(upper, "CARTA D.?IDENTIT|IDENTITY CARD")) { type = "identity"; typeConf = 96; }
-        else if (has(upper, "TESSERA SANITARIA|CARTA REGIONALE DEI SERVIZI|CODICE FISCALE")) { type = "health"; typeConf = 96; }
-        else if (has(upper, "GIFT ?CARD|CARTA REGALO|BUONO (?:ACQUISTO|REGALO)")) { type = "gift"; typeConf = 92; }
-        else if (has(upper, "\\bDEBIT\\b|BANCOMAT|CARTA DI DEBITO|PAGOBANCOMAT")) { type = "debit"; typeConf = 92; }
-        else if (has(upper, "VISA|MASTERCARD|MAESTRO|AMERICAN EXPRESS|CREDIT")) { type = "credit"; typeConf = 90; }
-        else if (has(upper, "REPUBBLICA ITALIANA")) { type = "identity"; typeConf = 70; }
-        if (type.isEmpty() && typeHint != null && !typeHint.isEmpty()) {
-            type = typeHint; typeConf = 50;
+        // --- tipo tessera/carta: riconoscitore a punteggio ---
+        Map<String, String> detected = detectType(text, barcodeHint, typeHint);
+        String type = detected.get("type");
+        if (type.equals("other") && (typeHint == null || typeHint.isEmpty())) type = "";
+        set(out, "type", type, Integer.parseInt(detected.get("conf")));
+        out.put("_typeReasons", detected.get("reasons"));
+        if (!detected.get("circuit").isEmpty()) {
+            set(out, "circuit", detected.get("circuit"), 88);
         }
-        set(out, "type", type, typeConf);
         boolean payable = type.equals("credit") || type.equals("debit")
                 || type.equals("gift") || type.equals("payment");
 
@@ -375,7 +469,7 @@ final class OcrParse {
         if (!tessera.isEmpty()) set(out, "barcodeValue", tessera, 94);
         if (!cf.isEmpty() && (type.equals("health") || type.isEmpty())) {
             set(out, "number", cf, cfChecksumOk(cf) ? 96 : 80);
-            if (type.isEmpty()) { type = "health"; set(out, "type", type, 85); }
+            if (type.isEmpty() || type.equals("other")) { type = "health"; set(out, "type", type, 88); out.put("_typeReasons", "codice fiscale valido"); }
         }
 
         // --- IBAN (validato mod-97) ---
@@ -411,8 +505,9 @@ final class OcrParse {
             if (!good.isEmpty() && (!type.equals("health") || cf.isEmpty())) {
                 set(out, "number", good, luhn(good) ? 97 : 72);
             }
-            if (!good.isEmpty() && type.isEmpty()) {
-                type = "credit"; set(out, "type", type, 80);
+            if (!good.isEmpty() && (type.isEmpty() || type.equals("other"))) {
+                type = "payment"; set(out, "type", type, 80);
+                out.put("_typeReasons", "numero carta valido (Luhn)");
             }
         }
 
@@ -510,7 +605,7 @@ final class OcrParse {
         }
         if (!cats.isEmpty()) {
             set(out, "categories", String.join(", ", cats), 88);
-            if (type.isEmpty()) { type = "license"; set(out, "type", type, 78); }
+            if (type.isEmpty() || type.equals("other")) { type = "license"; set(out, "type", type, 82); out.put("_typeReasons", "tabella categorie patente"); }
         }
         if (type.equals("identity")) {
             String doc = group(upper, "\\b([A-Z]{2}\\d{5}[A-Z]{2})\\b");
@@ -606,7 +701,7 @@ final class OcrParse {
             for (Map.Entry<String, String> e : mrz.entrySet()) {
                 set(out, e.getKey(), e.getValue(), 96);
             }
-            if (type.isEmpty()) { type = "identity"; set(out, "type", type, 92); }
+            if (type.isEmpty() || type.equals("other")) { type = "identity"; set(out, "type", type, 94); out.put("_typeReasons", "MRZ documento"); }
         }
         // --- nascita/sesso derivati dal CF se mancanti ---
         if (!cf.isEmpty() && (out.get("birthDate").isEmpty()
@@ -741,6 +836,9 @@ final class OcrParse {
             }
         }
         out.put("notes", String.join("\n", noteLines));
+        out.put("_typeReasons", out.get("type").equals(front.getOrDefault("type", ""))
+                ? front.getOrDefault("_typeReasons", "")
+                : back.getOrDefault("_typeReasons", ""));
         out.put("_conflicts", String.join("\n", conflicts));
         return out;
     }

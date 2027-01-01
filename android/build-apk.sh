@@ -8,12 +8,12 @@ KEYSTORE="${KEYSTORE:-$PWD/../../hyperos4-launcher-android/signing.p12}"
 # password solo da variabile d'ambiente, mai nel repo
 : "${KS_PASS:?Imposta KS_PASS}"
 export JAVA_HOME PATH="$JAVA_HOME/bin:$PATH"
-OUT="${OUT:-$PWD/dist/NexiCarte-1.5.0-Android.apk}"
+OUT="${OUT:-$PWD/dist/NexiCarte-1.6.0-Android.apk}"
 mkdir -p dist build/gen build/classes build/dex build/compiled
 "$BT/aapt2" compile --dir res -o build/compiled/res.zip
 "$BT/aapt2" link -o build/unsigned.apk -I "$ANDROID_JAR" --manifest AndroidManifest.xml \
   --java build/gen -A assets --min-sdk-version 26 --target-sdk-version 35 \
-  --version-code 8 --version-name 1.5.0 build/compiled/res.zip
+  --version-code 9 --version-name 1.6.0 build/compiled/res.zip
 "$JAVA_HOME/bin/javac" -encoding UTF-8 -source 17 -target 17 \
   -cp "$ANDROID_JAR:libs/core-3.5.3.jar:libs/tesseract4android-classes.jar" \
   -d build/classes $(find src build/gen -name '*.java')

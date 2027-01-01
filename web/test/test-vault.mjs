@@ -240,5 +240,43 @@ check("index: flusso guidato fronte/retro + merge + confidenza per campo",
   html.includes("ocrBackBtn") && html.includes("mergeParsed") &&
   html.includes("FIELD_LABELS") && html.includes("scrubSensitive"));
 
+// --- 1.6.0: regressione salvataggio->lista->riapertura + riconoscitore tipo ---
+const { detectType } = createRequire(import.meta.url)(join(webDir, "ocr-parse.js"));
+check("riconoscitore: CIE da scritta+Comune",
+  detectType("REPUBBLICA ITALIANA CARTA D IDENTITA COMUNE DI ROMA STATURA 1,78", "").type === "identity");
+check("riconoscitore: sanitaria da barcode 20 cifre",
+  detectType("", "80380001234567890123").type === "health" &&
+  detectType("", "80380001234567890123").confidence >= 90);
+check("riconoscitore: patente da categorie retro",
+  detectType("AM 01/01/2020 01/01/2030\nB 01/01/2020 01/01/2030", "").type === "license");
+check("riconoscitore: debito Visa non diventa credito",
+  detectType("CARTA DI DEBITO VISA 4111 1111 1111 1111", "").type === "debit");
+check("riconoscitore: Maestro = debito",
+  detectType("MAESTRO 6759 6498 2643 8453", "").type === "debit");
+check("riconoscitore: Visa senza scritta = pagamento generico + circuito",
+  (() => { const d = detectType("VISA 4111 1111 1111 1111", "");
+    return d.type === "payment" && d.circuit === "Visa" && d.reasons.length >= 1; })());
+check("riconoscitore: credito esplicito + Amex BIN",
+  detectType("CARTA DI CREDITO AMERICAN EXPRESS 3782 822463 10005", "").type === "credit");
+check("riconoscitore: gift card",
+  detectType("GIFT CARD SALDO € 25,00", "5901234123457").type === "gift");
+check("riconoscitore: ignoto = other con bassa confidenza",
+  detectType("BIGLIETTO CINEMA SALA 3", "").type === "other" &&
+  detectType("BIGLIETTO CINEMA SALA 3", "").confidence <= 50);
+check("index: salvataggio verificato, niente blocco durante scrittura, lista ricaricata",
+  html.includes("decryptWithKey") && html.includes("pendingLock") &&
+  html.includes("vault non rileggibile") && html.includes('filter = "all"') &&
+  html.includes("Tipo riconosciuto") && html.includes("detectType"));
+// salvataggio -> serializzazione -> riapertura: la carta deve esserci
+const savedCards = cards.concat({ id: "nuova1", type: "identity",
+  title: "Carta d’identità", holder: "Mario Rossi", number: "CA12345AA",
+  expiry: "01/01/2030", notes: "", barcodeValue: "", barcodeFormat: "",
+  frontPhoto: "", backPhoto: "", color: "#2563eb", created: 1735689600002 });
+const vault2 = encryptNode(password, Buffer.from(JSON.stringify({ cards: savedCards }), "utf8"));
+const reopened = JSON.parse(decryptNode(password, vault2).toString("utf8"));
+check("regressione: salvataggio->riapertura, documento presente in lista",
+  reopened.cards.length === 3 &&
+  reopened.cards.some((c) => c.id === "nuova1" && c.type === "identity"));
+
 console.log(failures ? `\n${failures} controlli FALLITI` : "\nTutti i controlli superati.");
 process.exit(failures ? 1 : 0);

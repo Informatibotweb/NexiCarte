@@ -179,7 +179,77 @@
     return Object.keys(out).length ? out : null;
   }
 
-  function parseOcrText(rawText, typeHint) {
+
+  /* Riconoscitore tipo tessera/carta: punteggio da parole, barcode, CF,
+     MRZ, categorie patente, circuito/BIN. Restituisce tipo, confidenza,
+     motivi leggibili e alternative: l'utente conferma sempre in anteprima. */
+  function circuitFromBin(digits) {
+    const d = (digits || "").replace(/[^0-9]/g, "");
+    if (/^4/.test(d)) return "Visa";
+    if (/^(5[1-5]|2[2-7])/.test(d)) return "Mastercard";
+    if (/^3[47]/.test(d)) return "American Express";
+    if (/^(6759|676[1-3]|5018|5020|5038|6304|5893|6759)/.test(d)) return "Maestro";
+    if (/^35/.test(d)) return "JCB";
+    if (/^62/.test(d)) return "UnionPay";
+    return "";
+  }
+  function detectType(rawText, barcodeValue, typeHint) {
+    const upper = scrubSensitive(rawText || "").toUpperCase();
+    const barcode = String(barcodeValue || "").replace(/\s/g, "");
+    const scores = {}, reasons = {};
+    const add = (type, pts, why) => {
+      scores[type] = (scores[type] || 0) + pts;
+      (reasons[type] = reasons[type] || []).push(why);
+    };
+    if (/PATENTE|DRIVING LICEN[CS]E|PERMIS DE CONDUIRE/.test(upper)) add("license", 62, "scritta «Patente»");
+    if (/\b4[ABC]\b/.test(upper) && /\b9\b/.test(upper)) add("license", 24, "campi patente 4a/4b/9");
+    if (/^(AM|A1|A2|A|B1|B|C1E|C1|CE|C|D1E|D1|DE|D|BE)\b.*\d{2}[\/.\-]\d{2}[\/.\-]\d{4}/m.test(upper)) add("license", 34, "tabella categorie patente");
+    if (/CARTA D.?IDENTIT|IDENTITY CARD|CARTE D.?IDENTIT/.test(upper)) add("identity", 62, "scritta «Carta d’identità»");
+    if (/\bCIE\b/.test(upper) && /REPUBBLICA ITALIANA|MINISTERO DELL.?INTERNO/.test(upper)) add("identity", 48, "CIE / Repubblica Italiana");
+    if (/I<ITA|IDITA/.test(upper.replace(/\s/g, ""))) add("identity", 55, "MRZ carta d’identità");
+    if (/COMUNE DI/.test(upper) && /STATURA|OCCHI|CAPELLI/.test(upper)) add("identity", 30, "Comune + statura/occhi/capelli");
+    if (/TESSERA SANITARIA|CARTA REGIONALE DEI SERVIZI|EUROPEAN HEALTH/.test(upper)) add("health", 62, "scritta «Tessera sanitaria»");
+    if (/CODICE FISCALE/.test(upper)) add("health", 30, "etichetta codice fiscale");
+    if (/^80\d{18}$/.test(barcode)) add("health", 58, "barcode tessera sanitaria (20 cifre)");
+    if (/\bASL\b/.test(upper) && findCf(upper)) add("health", 26, "ASL + codice fiscale");
+    if (/GIFT ?CARD|CARTA REGALO|BUONO (?:ACQUISTO|REGALO)|GIFT VOUCHER/.test(upper)) add("gift", 62, "scritta «Gift card / Carta regalo»");
+    if (/(SALDO|BALANCE|VALORE)[:\s]*€?\s*\d/.test(upper) && barcode) add("gift", 18, "saldo + barcode");
+    if (/\bDEBIT\b|CARTA DI DEBITO|BANCOMAT|PAGOBANCOMAT|V ?PAY|MAESTRO/.test(upper)) add("debit", 58, "scritta debito/Bancomat/Maestro");
+    if (/CREDIT CARD|CARTA DI CREDITO|\bCREDIT\b/.test(upper)) add("credit", 60, "scritta «Carta di credito»");
+    if (/AMERICAN EXPRESS|\bAMEX\b/.test(upper)) add("credit", 42, "American Express");
+    const payNum = (upper.replace(/[OQ]/g, "0").match(/(?:\d[ \-]?){12,18}\d/g) || [])
+      .map((x) => x.replace(/[^0-9]/g, ""))
+      .find((d) => d.length >= 13 && d.length <= 19 && luhn(d) && !/^80\d{18}$/.test(d));
+    const circuitWord = (upper.match(/\b(VISA|MASTERCARD|MAESTRO|AMERICAN EXPRESS|AMEX|PAGOBANCOMAT|BANCOMAT|CIRRUS|UNIONPAY|JCB)\b/) || [])[1] || "";
+    if (payNum) {
+      add("payment", 46, "numero carta valido (Luhn)");
+      const binCircuit = circuitFromBin(payNum);
+      if (binCircuit) add("payment", 10, "circuito dal numero: " + binCircuit);
+    }
+    if (circuitWord && !scores.debit && !scores.credit) add("payment", 30, "circuito " + circuitWord);
+    if (/REPUBBLICA ITALIANA/.test(upper) && !scores.identity && !scores.license && !scores.health) add("identity", 22, "Repubblica Italiana");
+    if (typeHint && scores[typeHint]) add(typeHint, 6, "tipo già scelto nel modulo");
+    const ranked = Object.keys(scores).sort((a, b) => scores[b] - scores[a]);
+    if (!ranked.length) {
+      return { type: typeHint || "other", confidence: typeHint ? 50 : 40,
+        reasons: typeHint ? ["tipo già scelto nel modulo"] : ["nessun segnale certo: controlla tu"],
+        alternatives: [], circuit: circuitWord || (payNum ? circuitFromBin(payNum) : "") };
+    }
+    let best = ranked[0];
+    if (["debit", "credit", "gift"].includes(best)) delete scores.payment;
+    const ranked2 = Object.keys(scores).sort((a, b) => scores[b] - scores[a]);
+    // Visa/Mastercard senza scritta credito/debito: non inventare, è "payment"
+    const top = scores[best], second = ranked2[1] ? scores[ranked2[1]] : 0;
+    let confidence = Math.max(45, Math.min(98, Math.round(52 + top * 0.55 - Math.max(0, second - 18) * 0.35)));
+    if (top >= 58 && top - second >= 25) confidence = Math.max(confidence, 94);
+    return { type: best, confidence,
+      reasons: reasons[best] || [],
+      alternatives: ranked2.slice(1, 3).map((t) => ({ type: t, score: scores[t] })),
+      circuit: circuitWord ? titleCaseName(circuitWord === "AMEX" ? "American Express" : circuitWord)
+        : (payNum ? circuitFromBin(payNum) : "") };
+  }
+
+  function parseOcrText(rawText, typeHint, barcodeHint) {
     const text = scrubSensitive(rawText || "").replace(/\r/g, "");
     const upper = text.toUpperCase();
     const lines = text.split("\n").map(clean).filter(Boolean);
@@ -195,17 +265,13 @@
       if (!out[key] || (conf[key] || 0) < c) { out[key] = value; conf[key] = c; }
     }
 
-    /* --- tipo documento --- */
-    let type = "", typeConf = 0;
-    if (/PATENTE|DRIVING LICEN[CS]E/.test(upper)) { type = "license"; typeConf = 96; }
-    else if (/CARTA D.?IDENTIT|IDENTITY CARD/.test(upper)) { type = "identity"; typeConf = 96; }
-    else if (/TESSERA SANITARIA|CARTA REGIONALE DEI SERVIZI|CODICE FISCALE/.test(upper)) { type = "health"; typeConf = 96; }
-    else if (/GIFT ?CARD|CARTA REGALO|BUONO (?:ACQUISTO|REGALO)/.test(upper)) { type = "gift"; typeConf = 92; }
-    else if (/\bDEBIT\b|BANCOMAT|CARTA DI DEBITO|PAGOBANCOMAT/.test(upper)) { type = "debit"; typeConf = 92; }
-    else if (/VISA|MASTERCARD|MAESTRO|AMERICAN EXPRESS|CREDIT/.test(upper)) { type = "credit"; typeConf = 90; }
-    else if (/REPUBBLICA ITALIANA/.test(upper)) { type = "identity"; typeConf = 70; }
-    if (!type && typeHint) { type = typeHint; typeConf = 50; }
-    set("type", type, typeConf);
+    /* --- tipo tessera/carta: riconoscitore a punteggio --- */
+    const detected = detectType(text, barcodeHint || "", typeHint || "");
+    let type = detected.type === "other" && !typeHint ? "" : detected.type;
+    set("type", type, detected.confidence);
+    out.typeReasons = detected.reasons;
+    out.typeAlternatives = detected.alternatives;
+    if (detected.circuit) set("circuit", detected.circuit, 88);
     const payable = ["credit", "debit", "gift", "payment"].includes(type);
 
     /* --- codice fiscale / tessera sanitaria --- */
@@ -215,7 +281,7 @@
     if (tessera) set("barcodeValue", tessera, 94);
     if (cf && (type === "health" || !type)) {
       set("number", cf, cfChecksumOk(cf) ? 96 : 80);
-      if (!type) { type = "health"; set("type", type, 85); }
+      if (!type || type === "other") { type = "health"; set("type", type, 88); out.typeReasons = ["codice fiscale valido"]; }
     }
 
     /* --- IBAN (validato mod-97) --- */
@@ -244,7 +310,7 @@
       if (good && (type !== "health" || !cf)) {
         set("number", good, luhn(good) ? 97 : 72);
       }
-      if (good && !type) { type = "credit"; set("type", type, 80); }
+      if (good && (!type || type === "other")) { type = "payment"; set("type", type, 80); out.typeReasons = ["numero carta valido (Luhn)"]; }
     }
 
     /* --- campi etichettati generici (valore sulla riga o sulla successiva) --- */
@@ -341,7 +407,7 @@
       }
       if (cats.length) {
         set("categories", cats.join(", "), 88);
-        if (!type) { type = "license"; set("type", type, 78); }
+        if (!type || type === "other") { type = "license"; set("type", type, 82); out.typeReasons = ["tabella categorie patente"]; }
       }
     }
     if (type === "identity") {
@@ -412,7 +478,7 @@
     const mrz = parseMrz(lines);
     if (mrz) {
       for (const k of Object.keys(mrz)) set(k, mrz[k], 96);
-      if (!type) { type = "identity"; set("type", type, 92); }
+      if (!type || type === "other") { type = "identity"; set("type", type, 94); out.typeReasons = ["MRZ documento"]; }
     }
     /* --- nascita/sesso derivati dal CF se mancanti --- */
     if (cf && (!out.birthDate || !out.sex)) {
@@ -505,11 +571,13 @@
       }
     }
     out.notes = noteLines.join("\n");
+    out.typeReasons = (out.type === front.type ? front.typeReasons : back.typeReasons) || [];
+    out.typeAlternatives = (out.type === front.type ? front.typeAlternatives : back.typeAlternatives) || [];
     out.found = ALL_KEYS.filter((k) => out[k]);
     return out;
   }
 
-  const api = { parseOcrText, mergeParsed, scrubSensitive, fixCf, luhn,
+  const api = { parseOcrText, mergeParsed, detectType, circuitFromBin, scrubSensitive, fixCf, luhn,
     ibanValid, cfChecksumOk, FIELD_LABELS, ALL_KEYS, EXTRA_KEYS };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   root.NexiOcrParse = api;
