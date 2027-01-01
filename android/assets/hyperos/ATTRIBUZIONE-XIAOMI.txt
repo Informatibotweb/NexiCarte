@@ -6,3 +6,6 @@ Grafiche Xiaomi HyperOS (uso non ufficiale Nexiquar, marchi e risorse di Xiaomi)
 - Token colore/raggi miuix: superficie chiara #F5F5F7, card bianche raggio 24dp, primario #3482FF/#4788FF,
   raggio grande 36dp (valori letti dalle risorse miuix dell'APK Impostazioni Note 17).
 NexiCarte non e' un prodotto Xiaomi e non e' affiliata a Xiaomi.
+- Token tema scuro 1.7.0: fondo nero, surface_popwindow_dark #242424, container #2C2C2C,
+  primary_dark #4788FF, on_surface_dark #F2FFFFFF, radius_big 36dp (miuix APK
+  Calcolatrice 17.3.9 / Impostazioni Note 17, valori campionati anche dalle foto di Mattia).
