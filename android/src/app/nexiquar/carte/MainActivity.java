@@ -129,6 +129,7 @@ public class MainActivity extends Activity {
     private final ExecutorService io = Executors.newSingleThreadExecutor();
     private File vaultFile;
     private JSONArray cards;          // null = bloccato
+    private JSONArray expenses;       // spese nel vault cifrato, null = bloccato
     private char[] password;          // solo in memoria, mai salvata in chiaro
     private boolean externalFlow;     // picker/scanner aperti: non bloccare
     private boolean biometricShowing;
@@ -243,6 +244,7 @@ public class MainActivity extends Activity {
         clearSensitiveClipboard();
         onListScreen = false;
         cards = null;
+        expenses = null;
         if (password != null) {
             java.util.Arrays.fill(password, '\0');
             password = null;
@@ -301,6 +303,7 @@ public class MainActivity extends Activity {
         onListScreen = false;
         handler.removeCallbacks(autoLock);
         cards = null;
+        expenses = null;
         if (password != null) { java.util.Arrays.fill(password, '\0'); password = null; }
         photoFront = photoBack = "";
         guidedFrontParsed = null; guidedFrontPhoto = ""; guidedFrontRaw = "";
@@ -602,13 +605,15 @@ public class MainActivity extends Activity {
         busy = true;
         io.execute(() -> {
             try {
-                String plain = new JSONObject().put("cards", new JSONArray()).toString();
+                String plain = new JSONObject().put("cards", new JSONArray())
+                        .put("expenses", new JSONArray()).toString();
                 String vault = Vault.encrypt(pw, plain);
                 Files.write(vaultFile.toPath(), vault.getBytes(StandardCharsets.UTF_8));
                 runOnUiThread(() -> {
                     busy = false;
                     password = pw;
                     cards = new JSONArray();
+                    expenses = new JSONArray();
                     armAutoLock();
                     toast("Portafoglio creato");
                     showList();
@@ -626,11 +631,14 @@ public class MainActivity extends Activity {
                 String vault = new String(Files.readAllBytes(vaultFile.toPath()),
                         StandardCharsets.UTF_8);
                 String plain = Vault.decrypt(pw, vault);
-                JSONArray parsed = new JSONObject(plain).optJSONArray("cards");
+                JSONObject rootObj = new JSONObject(plain);
+                JSONArray parsed = rootObj.optJSONArray("cards");
+                JSONArray parsedExp = rootObj.optJSONArray("expenses");
                 runOnUiThread(() -> {
                     busy = false;
                     password = pw;
                     cards = parsed != null ? parsed : new JSONArray();
+                    expenses = parsedExp != null ? parsedExp : new JSONArray();
                     armAutoLock();
                     showList();
                 });
@@ -658,9 +666,11 @@ public class MainActivity extends Activity {
         saving = true;
         handler.removeCallbacks(autoLock);
         final JSONArray snapshot;
+        final JSONArray expSnapshot;
         final char[] pw = password.clone();
         try {
             snapshot = new JSONArray(cards.toString());
+            expSnapshot = new JSONArray(expenses == null ? "[]" : expenses.toString());
         } catch (Exception e) {
             saving = false;
             toast("Salvataggio fallito");
@@ -676,7 +686,8 @@ public class MainActivity extends Activity {
         } catch (Exception ignored) { saveProgress = null; }
         io.execute(() -> {
             try {
-                String plain = new JSONObject().put("cards", snapshot).toString();
+                String plain = new JSONObject().put("cards", snapshot)
+                        .put("expenses", expSnapshot).toString();
                 String vault = Vault.encrypt(pw, plain);
                 File tmp = new File(getFilesDir(), "vault.json.tmp");
                 Files.write(tmp.toPath(), vault.getBytes(StandardCharsets.UTF_8));
@@ -689,8 +700,12 @@ public class MainActivity extends Activity {
                 String reread = new String(Files.readAllBytes(vaultFile.toPath()),
                         StandardCharsets.UTF_8);
                 String plain2 = Vault.decrypt(pw, reread);
-                JSONArray verified = new JSONObject(plain2).optJSONArray("cards");
-                if (verified == null || verified.length() != snapshot.length()) {
+                JSONObject verifiedObj = new JSONObject(plain2);
+                JSONArray verified = verifiedObj.optJSONArray("cards");
+                JSONArray verifiedExp = verifiedObj.optJSONArray("expenses");
+                if (verified == null || verified.length() != snapshot.length()
+                        || verifiedExp == null
+                        || verifiedExp.length() != expSnapshot.length()) {
                     throw new Exception("verifica salvataggio fallita");
                 }
                 runOnUiThread(() -> {
@@ -699,6 +714,7 @@ public class MainActivity extends Activity {
                     if (saveProgress != null) { saveProgress.dismiss(); saveProgress = null; }
                     if (pendingLock) { pendingLock = false; lock(); return; }
                     cards = verified; // lista ricaricata dal vault verificato
+                    expenses = verifiedExp;
                     armAutoLock();
                     if (after != null) after.run();
                 });
@@ -801,6 +817,37 @@ public class MainActivity extends Activity {
                 }
             }
         }
+
+        int pendingCount = PendingExpenses.load(this).length();
+        if (pendingCount > 0) {
+            Button pend = button("🧾 " + pendingCount + (pendingCount == 1
+                    ? " spesa rilevata da confermare" : " spese rilevate da confermare"), true);
+            pend.setOnClickListener(v -> showExpenses());
+            root.addView(pend);
+        } else {
+            long lastPay = prefs().getLong("last_pay_ts", 0);
+            if (lastPay > 0 && System.currentTimeMillis() - lastPay < 30 * 60 * 1000L) {
+                LinearLayout ask = hyperosCard();
+                ask.addView(text("Hai pagato con Wallet?", 17, TEXT, true));
+                ask.addView(text("Google Wallet non comunica l'importo a NexiCarte. "
+                        + "Se nessuna notifica banca/Wallet è stata rilevata, "
+                        + "registralo in 5 secondi.", 14, MUTED, false));
+                Button reg = button("Registra importo pagato", true);
+                reg.setOnClickListener(v -> showExpenseDialog(null, -1,
+                        prefs().getString("last_pay_card", "")));
+                ask.addView(reg);
+                Button no = button("Non ho pagato / ignora", false);
+                no.setOnClickListener(v -> {
+                    prefs().edit().remove("last_pay_ts").remove("last_pay_card").apply();
+                    showList();
+                });
+                ask.addView(no);
+                root.addView(ask);
+            }
+        }
+        Button spese = button("🧾 Spese e statistiche", false);
+        spese.setOnClickListener(v -> showExpenses());
+        root.addView(spese);
 
         Button add = button("＋ Aggiungi carta", true);
         add.setOnClickListener(v -> showEdit(-1));
@@ -912,12 +959,15 @@ public class MainActivity extends Activity {
         }
         if (isPayableType(c.optString("type")) && !c.optString("number").isEmpty()) {
             Button paga = button("📶 Paga (Wallet NFC)", true);
-            paga.setOnClickListener(v -> openWalletTapToPay());
+            paga.setOnClickListener(v -> openWalletTapToPay(index));
             root.addView(paga);
             Button pay = button("💳 Paga online in sicurezza", false);
             pay.setOnClickListener(v -> reauth("Paga online",
                     () -> showPayOnline(c, index)));
             root.addView(pay);
+            Button quick = button("🧾 Registra spesa (importo rapido)", false);
+            quick.setOnClickListener(v -> showExpenseDialog(null, -1, c.optString("id")));
+            root.addView(quick);
             Button wallet = button("👛 Aggiungi carta a Google Wallet (guida banca)", false);
             wallet.setOnClickListener(v -> showWalletGuide());
             root.addView(wallet);
@@ -1025,6 +1075,382 @@ public class MainActivity extends Activity {
         } catch (Exception ignored) {}
     }
 
+    // ---------- spese: rilevamento notifiche, conferma, statistiche ----------
+    // Google Wallet NON fornisce l'importo via API a NexiCarte. Fonti reali:
+    // 1) notifica banca/Google Wallet letta in locale solo con permesso
+    //    esplicito (accesso notifiche + interruttore qui sotto), analizzata
+    //    da ExpenseParse e messa in coda cifrata Keystore finché l'utente
+    //    non la conferma da sbloccato; 2) inserimento rapido manuale.
+    // Le spese confermate stanno nel vault cifrato (campo "expenses").
+
+    private boolean notificationAccessGranted() {
+        try {
+            String enabled = Settings.Secure.getString(getContentResolver(),
+                    "enabled_notification_listeners");
+            return enabled != null && enabled.contains(getPackageName());
+        } catch (Exception e) { return false; }
+    }
+
+    private String eur(long cents) {
+        return String.format(java.util.Locale.ITALIAN, "€ %.2f", cents / 100.0);
+    }
+
+    private String cardTitleForId(String id) {
+        if (cards != null && id != null && !id.isEmpty()) {
+            for (int i = 0; i < cards.length(); i++) {
+                JSONObject c = cards.optJSONObject(i);
+                if (c != null && id.equals(c.optString("id"))) {
+                    String t = c.optString("title", "Carta");
+                    String num = c.optString("number").replaceAll("[^0-9]", "");
+                    return num.length() >= 4 ? t + " ••" + num.substring(num.length() - 4) : t;
+                }
+            }
+        }
+        return "Carta non associata";
+    }
+
+    private String guessCardIdForLast4(String last4) {
+        if (cards == null || last4 == null || last4.isEmpty()) return "";
+        for (int i = 0; i < cards.length(); i++) {
+            JSONObject c = cards.optJSONObject(i);
+            if (c == null) continue;
+            String num = c.optString("number").replaceAll("[^0-9]", "");
+            if (num.length() >= 4 && num.endsWith(last4)) return c.optString("id");
+        }
+        return "";
+    }
+
+    private void showExpenses() {
+        onListScreen = false;
+        if (cards == null) { showLock(!vaultFile.exists()); return; }
+        if (expenses == null) expenses = new JSONArray();
+        LinearLayout root = column(20);
+        root.addView(hyperosHeader("Spese", this::showList));
+
+        // --- rilevamento automatico (opt-in esplicito) ---
+        LinearLayout auto = hyperosCard();
+        boolean on = PendingExpenses.enabled(this);
+        boolean granted = notificationAccessGranted();
+        auto.addView(text("Rileva spese dalle notifiche", 17, TEXT, true));
+        auto.addView(text("Google Wallet non comunica l'importo a NexiCarte via API. "
+                + "Con il tuo permesso esplicito, NexiCarte legge in locale solo le "
+                + "notifiche di pagamento di banca/Google Wallet (importo, negozio, "
+                + "data), le tiene in coda cifrata sul telefono e te le fa confermare "
+                + "qui. Niente viene inviato a server. Senza permesso resta "
+                + "l'inserimento rapido manuale.", 14, MUTED, false));
+        auto.addView(text("Stato: " + (on && granted ? "attivo ✓"
+                : on ? "interruttore attivo, ma manca l'accesso notifiche di sistema"
+                : "spento"), 14, on && granted ? ACCENT : MUTED, true));
+        Button toggle = button(on ? "Disattiva rilevamento notifiche"
+                : "Attiva rilevamento notifiche", !on);
+        toggle.setOnClickListener(v -> {
+            if (on) {
+                PendingExpenses.setEnabled(this, false);
+                toast("Rilevamento disattivato, coda svuotata");
+                showExpenses();
+            } else {
+                PendingExpenses.setEnabled(this, true);
+                if (!notificationAccessGranted()) {
+                    externalFlow = true;
+                    try {
+                        startActivity(new Intent(
+                                "android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS"));
+                        toast("Consenti l'accesso notifiche a NexiCarte, poi torna qui");
+                    } catch (Exception e) {
+                        externalFlow = false;
+                        toast("Apri Impostazioni → Accesso notifiche e consenti NexiCarte");
+                    }
+                } else {
+                    toast("Rilevamento attivo: paga con Wallet e torna qui");
+                    showExpenses();
+                }
+            }
+        });
+        auto.addView(toggle);
+        if (on && !granted) {
+            Button open = button("Apri impostazioni accesso notifiche", false);
+            open.setOnClickListener(v -> {
+                externalFlow = true;
+                try {
+                    startActivity(new Intent(
+                            "android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS"));
+                } catch (Exception e) {
+                    externalFlow = false;
+                    toast("Impostazioni non apribili da qui");
+                }
+            });
+            auto.addView(open);
+        }
+        root.addView(auto);
+
+        // --- spese rilevate da confermare ---
+        JSONArray pending = PendingExpenses.load(this);
+        if (pending.length() > 0) {
+            root.addView(label("Da confermare (" + pending.length() + ")"));
+            for (int i = 0; i < pending.length(); i++) {
+                JSONObject pe = pending.optJSONObject(i);
+                if (pe == null) continue;
+                final int idx = i;
+                LinearLayout card = hyperosCard();
+                card.addView(text(eur(pe.optLong("amountCents")) + " · "
+                        + (pe.optString("merchant").isEmpty()
+                                ? "Negozio non letto" : pe.optString("merchant")),
+                        17, TEXT, true));
+                card.addView(text(pe.optString("category", "Altro") + " · "
+                        + pe.optString("source") + " · "
+                        + new java.text.SimpleDateFormat("dd/MM/yyyy HH:mm",
+                                java.util.Locale.ITALIAN)
+                                .format(new java.util.Date(pe.optLong("ts")))
+                        + (pe.optString("last4").isEmpty() ? ""
+                                : " · carta ••" + pe.optString("last4"))
+                        + " · affidabilità " + pe.optInt("confidence") + "%",
+                        13, MUTED, false));
+                Button confirm = button("Conferma e associa carta", true);
+                confirm.setOnClickListener(v -> showExpenseDialog(pe, idx,
+                        guessCardIdForLast4(pe.optString("last4"))));
+                card.addView(confirm);
+                Button discard = button("Scarta", false);
+                discard.setOnClickListener(v -> {
+                    PendingExpenses.removeAt(this, idx);
+                    showExpenses();
+                });
+                card.addView(discard);
+                root.addView(card);
+            }
+        }
+
+        Button quick = button("＋ Registra spesa (importo rapido)", true);
+        quick.setOnClickListener(v -> showExpenseDialog(null, -1,
+                prefs().getString("last_pay_card", "")));
+        root.addView(quick);
+
+        // --- statistiche mese corrente + grafico HyperOS ---
+        java.util.Calendar now = java.util.Calendar.getInstance();
+        int month = now.get(java.util.Calendar.MONTH);
+        int year = now.get(java.util.Calendar.YEAR);
+        long monthTotal = 0, allTotal = 0;
+        int monthCount = 0;
+        java.util.Map<String, Long> byCat = new java.util.LinkedHashMap<>();
+        java.util.Map<String, Long> byCard = new java.util.LinkedHashMap<>();
+        long[] last6 = new long[6];
+        String[] last6Labels = new String[6];
+        java.text.SimpleDateFormat mf = new java.text.SimpleDateFormat("MMM",
+                java.util.Locale.ITALIAN);
+        for (int k = 0; k < 6; k++) {
+            java.util.Calendar c = (java.util.Calendar) now.clone();
+            c.add(java.util.Calendar.MONTH, k - 5);
+            last6Labels[k] = mf.format(c.getTime());
+        }
+        java.util.List<JSONObject> sorted = new java.util.ArrayList<>();
+        for (int i = 0; i < expenses.length(); i++) {
+            JSONObject e = expenses.optJSONObject(i);
+            if (e == null) continue;
+            sorted.add(e);
+            long cents = e.optLong("amountCents");
+            allTotal += cents;
+            java.util.Calendar c = java.util.Calendar.getInstance();
+            c.setTimeInMillis(e.optLong("ts"));
+            int diff = (year - c.get(java.util.Calendar.YEAR)) * 12
+                    + (month - c.get(java.util.Calendar.MONTH));
+            if (diff >= 0 && diff < 6) last6[5 - diff] += cents;
+            if (diff == 0) {
+                monthTotal += cents;
+                monthCount++;
+                byCat.merge(e.optString("category", "Altro"), cents, Long::sum);
+                byCard.merge(cardTitleForId(e.optString("cardId")), cents, Long::sum);
+            }
+        }
+        sorted.sort((a, b) -> Long.compare(b.optLong("ts"), a.optLong("ts")));
+
+        LinearLayout stats = hyperosCard();
+        stats.addView(text("Questo mese", 17, TEXT, true));
+        stats.addView(text(eur(monthTotal), 30, TEXT, true));
+        int dayOfMonth = Math.max(1, now.get(java.util.Calendar.DAY_OF_MONTH));
+        stats.addView(text(monthCount + (monthCount == 1 ? " spesa" : " spese")
+                + " · media " + eur(monthTotal / dayOfMonth) + "/giorno"
+                + " · totale storico " + eur(allTotal), 14, MUTED, false));
+        stats.addView(expenseChart(last6, last6Labels));
+        if (!byCat.isEmpty()) {
+            stats.addView(label("Per categoria (mese)"));
+            byCat.entrySet().stream()
+                    .sorted((a, b) -> Long.compare(b.getValue(), a.getValue()))
+                    .forEach(en -> stats.addView(text(
+                            en.getKey() + "  ·  " + eur(en.getValue()), 15, TEXT, false)));
+        }
+        if (!byCard.isEmpty()) {
+            stats.addView(label("Per carta (mese)"));
+            byCard.entrySet().stream()
+                    .sorted((a, b) -> Long.compare(b.getValue(), a.getValue()))
+                    .forEach(en -> stats.addView(text(
+                            en.getKey() + "  ·  " + eur(en.getValue()), 15, TEXT, false)));
+        }
+        root.addView(stats);
+
+        // --- ultime spese ---
+        root.addView(label("Ultime spese"));
+        if (sorted.isEmpty()) {
+            root.addView(text("Nessuna spesa registrata. Paga con Wallet e conferma "
+                    + "la notifica, oppure registra l'importo a mano.", 14, MUTED, false));
+        }
+        int shown = 0;
+        for (JSONObject e : sorted) {
+            if (shown++ >= 30) break;
+            LinearLayout card = hyperosCard();
+            card.addView(text(eur(e.optLong("amountCents")) + " · "
+                    + (e.optString("merchant").isEmpty()
+                            ? e.optString("category", "Spesa") : e.optString("merchant")),
+                    16, TEXT, true));
+            card.addView(text(e.optString("category", "Altro") + " · "
+                    + cardTitleForId(e.optString("cardId")) + " · "
+                    + new java.text.SimpleDateFormat("dd/MM/yyyy HH:mm",
+                            java.util.Locale.ITALIAN)
+                            .format(new java.util.Date(e.optLong("ts")))
+                    + " · " + e.optString("source", "Manuale"), 13, MUTED, false));
+            Button del = button("Elimina spesa", false);
+            del.setTextColor(0xFFFA4238);
+            del.setOnClickListener(v -> {
+                for (int i = 0; i < expenses.length(); i++) {
+                    JSONObject x = expenses.optJSONObject(i);
+                    if (x != null && e.optString("id").equals(x.optString("id"))) {
+                        expenses.remove(i);
+                        break;
+                    }
+                }
+                save(() -> { toast("Spesa eliminata"); showExpenses(); });
+            });
+            card.addView(del);
+            root.addView(card);
+        }
+        root.addView(text("Spese solo nel vault cifrato locale: nessun server, "
+                + "nessun invio. Export/import del vault include anche le spese.",
+                13, MUTED, false));
+        setContentView(scroll(root));
+    }
+
+    /** Grafico a barre ultimi 6 mesi, token HyperOS (card #242424, blu #4788FF). */
+    private View expenseChart(long[] values, String[] labels) {
+        android.widget.FrameLayout wrap = new android.widget.FrameLayout(this);
+        long max = 1;
+        for (long v : values) max = Math.max(max, v);
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.BOTTOM);
+        for (int i = 0; i < values.length; i++) {
+            LinearLayout col = new LinearLayout(this);
+            col.setOrientation(LinearLayout.VERTICAL);
+            col.setGravity(Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+            col.setLayoutParams(new LinearLayout.LayoutParams(0,
+                    LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+            TextView val = text(values[i] > 0 ? eur(values[i]) : "", 10, MUTED, false);
+            val.setGravity(Gravity.CENTER);
+            col.addView(val);
+            View bar = new View(this);
+            int h = values[i] <= 0 ? dp(4)
+                    : Math.max(dp(10), (int) (dp(90) * values[i] / (double) max));
+            LinearLayout.LayoutParams bp = new LinearLayout.LayoutParams(dp(26), h);
+            bp.topMargin = dp(4);
+            bar.setLayoutParams(bp);
+            bar.setBackground(rounded(i == values.length - 1 ? ACCENT : 0xFF3D3D3D, 8));
+            col.addView(bar);
+            TextView lab = text(labels[i], 11, MUTED, false);
+            lab.setGravity(Gravity.CENTER);
+            col.addView(lab);
+            row.addView(col);
+        }
+        wrap.addView(row);
+        LinearLayout.LayoutParams wp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        wp.topMargin = dp(14);
+        wrap.setLayoutParams(wp);
+        return wrap;
+    }
+
+    /** Conferma spesa rilevata (pending != null) o inserimento rapido manuale.
+     *  L'utente può correggere importo/negozio/categoria e associare la carta
+     *  prima che la spesa entri nel vault cifrato. */
+    private void showExpenseDialog(JSONObject pending, int pendingIndex, String presetCardId) {
+        if (cards == null) { showLock(!vaultFile.exists()); return; }
+        if (expenses == null) expenses = new JSONArray();
+        LinearLayout form = column(20);
+        EditText amount = field("Importo € (es. 12,34)", false);
+        amount.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL);
+        if (pending != null) {
+            amount.setText(String.format(java.util.Locale.ITALIAN, "%.2f",
+                    pending.optLong("amountCents") / 100.0));
+        }
+        form.addView(amount);
+        EditText merchant = field("Negozio / descrizione", false);
+        if (pending != null) merchant.setText(pending.optString("merchant"));
+        form.addView(merchant);
+
+        form.addView(label("Categoria"));
+        Spinner catSpinner = new Spinner(this);
+        ArrayAdapter<String> catAdapter = new ArrayAdapter<>(this,
+                android.R.layout.simple_spinner_dropdown_item, ExpenseParse.CATEGORIES);
+        catSpinner.setAdapter(catAdapter);
+        String presetCat = pending != null ? pending.optString("category", "Altro")
+                : ExpenseParse.categoryFor(merchant.getText().toString());
+        int catIdx = indexOf(ExpenseParse.CATEGORIES, presetCat);
+        catSpinner.setSelection(catIdx >= 0 ? catIdx : ExpenseParse.CATEGORIES.length - 1);
+        form.addView(catSpinner);
+
+        form.addView(label("Carta associata"));
+        java.util.List<String> cardLabels = new java.util.ArrayList<>();
+        java.util.List<String> cardIds = new java.util.ArrayList<>();
+        cardLabels.add("Nessuna / contanti");
+        cardIds.add("");
+        for (int i = 0; i < cards.length(); i++) {
+            JSONObject c = cards.optJSONObject(i);
+            if (c == null || !isPayableType(c.optString("type"))) continue;
+            cardLabels.add(cardTitleForId(c.optString("id")));
+            cardIds.add(c.optString("id"));
+        }
+        Spinner cardSpinner = new Spinner(this);
+        cardSpinner.setAdapter(new ArrayAdapter<>(this,
+                android.R.layout.simple_spinner_dropdown_item, cardLabels));
+        int presetIdx = cardIds.indexOf(presetCardId == null ? "" : presetCardId);
+        cardSpinner.setSelection(presetIdx >= 0 ? presetIdx : 0);
+        form.addView(cardSpinner);
+
+        new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle(pending != null ? "Conferma spesa rilevata" : "Registra spesa")
+                .setMessage(pending != null
+                        ? "Da " + pending.optString("source") + ": controlla importo, "
+                                + "negozio e carta. Solo dopo la conferma entra nel "
+                                + "vault cifrato."
+                        : "Inserimento rapido: importo, negozio e carta. "
+                                + "Resta tutto nel vault cifrato locale.")
+                .setView(scroll(form))
+                .setPositiveButton("Salva spesa", (d, w) -> {
+                    long cents = ExpenseParse.amountToCents(amount.getText().toString());
+                    if (cents <= 0) { toast("Importo non valido"); return; }
+                    try {
+                        JSONObject e = new JSONObject();
+                        e.put("id", UUID.randomUUID().toString());
+                        e.put("amountCents", cents);
+                        String merch = merchant.getText().toString().trim();
+                        e.put("merchant", merch);
+                        e.put("category", ExpenseParse.CATEGORIES[
+                                catSpinner.getSelectedItemPosition()]);
+                        e.put("cardId", cardIds.get(cardSpinner.getSelectedItemPosition()));
+                        e.put("ts", pending != null ? pending.optLong("ts",
+                                System.currentTimeMillis()) : System.currentTimeMillis());
+                        e.put("source", pending != null
+                                ? pending.optString("source", "Notifica") : "Manuale");
+                        expenses.put(e);
+                        if (pending != null && pendingIndex >= 0) {
+                            PendingExpenses.removeAt(this, pendingIndex);
+                        }
+                        prefs().edit().remove("last_pay_ts").remove("last_pay_card").apply();
+                        save(() -> { toast("Spesa salvata ✓"); showExpenses(); });
+                    } catch (Exception ex) {
+                        toast("Salvataggio spesa fallito");
+                    }
+                })
+                .setNegativeButton("Annulla", null)
+                .show();
+    }
+
     private void showPayOnline(JSONObject c, int index) {
         onListScreen = false;
         LinearLayout root = column(20);
@@ -1087,7 +1513,17 @@ public class MainActivity extends Activity {
      *  2) impostazioni app di pagamento predefinita NFC
      *  3) impostazioni NFC  4) wallet.google. Nessun dato carta inviato:
      *  il token di pagamento lo emette solo la banca in Google Wallet. */
-    private void openWalletTapToPay() {
+    private void openWalletTapToPay(int cardIndex) {
+        // Ricorda solo quale carta e quando (niente importi): al rientro,
+        // se nessuna notifica ha rilevato la spesa, proponiamo l'inserimento
+        // rapido dell'importo. Wallet non fornisce l'importo via API.
+        try {
+            JSONObject c = cards == null ? null : cards.optJSONObject(cardIndex);
+            prefs().edit()
+                    .putLong("last_pay_ts", System.currentTimeMillis())
+                    .putString("last_pay_card", c == null ? "" : c.optString("id"))
+                    .apply();
+        } catch (Exception ignored) {}
         externalFlow = true;
         Intent wallet = getPackageManager().getLaunchIntentForPackage(
                 "com.google.android.apps.walletnfcrel");
