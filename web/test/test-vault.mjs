@@ -111,7 +111,9 @@ check("index: nessuna chiamata di rete (fetch/XHR/WebSocket/sendBeacon)",
   !/WebSocket/.test(html) && !/sendBeacon/.test(html));
 check("index: nessun URL esterno / CDN a runtime",
   !/https?:\/\//i.test(html) && !/(src|href)\s*=\s*"\/\//i.test(html));
-check("index: CSP connect-src 'none'", html.includes("connect-src 'none'"));
+check("index: CSP connect-src 'self' (solo file OCR dello stesso sito, nessun server dati)",
+  html.includes("connect-src 'self'") && !html.includes("connect-src 'none'") &&
+  html.includes("worker-src 'self'") && html.includes("'wasm-unsafe-eval'"));
 const lsWrites = html.match(/localStorage\.setItem\([^)]*\)/g) || [];
 check("index: localStorage scritto solo con la chiave vault",
   lsWrites.length >= 1 && lsWrites.every((s) => s.includes("LS_KEY")));
@@ -144,6 +146,55 @@ for (const f of ["vendor/JsBarcode.all.min.js", "vendor/qrcode.min.js",
 check("vendor: licenze MIT",
   readFileSync(join(webDir, "vendor/LICENSE-JsBarcode.txt"), "utf8").includes("MIT License") &&
   readFileSync(join(webDir, "vendor/LICENSE-qrcode-generator.txt"), "utf8").includes("MIT License"));
+
+check("index: OCR locale con anteprima/conferma, nessun invio a server",
+  html.includes("ocr-parse.js") && html.includes("vendor/tesseract.min.js") &&
+  html.includes("vendor/tessdata") && html.includes("ita+eng") &&
+  html.includes("Anteprima dati letti") && html.includes("Usa questi dati") &&
+  html.includes("capture=\"environment\"") && html.includes("cacheMethod: \"none\""));
+for (const f of ["vendor/tesseract.min.js", "vendor/worker.min.js",
+                 "vendor/tesseract-core-lstm.wasm.js",
+                 "vendor/tessdata/ita.traineddata.gz",
+                 "vendor/tessdata/eng.traineddata.gz",
+                 "vendor/LICENSE-tesseract.js.txt",
+                 "vendor/LICENSE-tesseract-ocr.txt", "ocr-parse.js"]) {
+  check("vendor OCR presente: " + f, existsSync(join(webDir, f)));
+}
+check("vendor OCR: licenze Apache-2.0",
+  readFileSync(join(webDir, "vendor/LICENSE-tesseract.js.txt"), "utf8").includes("Apache License") &&
+  readFileSync(join(webDir, "vendor/LICENSE-tesseract-ocr.txt"), "utf8").includes("Apache License"));
+
+// --- parser OCR (stessi casi del mirror Java OcrParse) ---
+import { createRequire } from "node:module";
+const { parseOcrText } = createRequire(import.meta.url)(join(webDir, "ocr-parse.js"));
+const sanitaria = parseOcrText(
+  "Cognome ROSSI\nNome MARIO\nCodice Fiscale RSSMRA80A01H501U\n" +
+  "Data di nascita 01/01/1980\nScadenza 31/12/2030\nNumero tessera 80380001234567890123", "");
+check("OCR sanitaria: tipo/intestatario/CF/scadenze/barcode",
+  sanitaria.type === "health" && sanitaria.holder === "Mario Rossi" &&
+  sanitaria.number === "RSSMRA80A01H501U" && sanitaria.expiry === "31/12/2030" &&
+  sanitaria.barcodeValue === "80380001234567890123");
+const carta = parseOcrText(
+  "BANCA ESEMPIO\n4242 4242 4242 4242\nVALID THRU 12/28\nMARIO ROSSI", "");
+check("OCR pagamento: numero Luhn/scandenza/intestatario",
+  carta.number === "4242424242424242" && carta.expiry === "12/2028" &&
+  carta.holder === "Mario Rossi");
+const patente = parseOcrText(
+  "PATENTE DI GUIDA\n1. ROSSI\n2. MARIO\n3. 01/01/1980 ROMA\n" +
+  "4a. 01/01/2020 4b. 01/01/2030\n5. U1AB123456C\n9. B", "");
+check("OCR patente: numero/scandenza 4b/categorie",
+  patente.type === "license" && patente.number === "U1AB123456C" &&
+  patente.expiry === "01/01/2030" && patente.notes.includes("Categorie: B"));
+const cfErr = parseOcrText(
+  "TESSERA SANITARIA\nCOGNOME BIANCHI\nNOME LUCA\nBNCLCU85B15F2O5X\nSCADENZA 15/06/2029", "");
+check("OCR codice fiscale: correzione O->0 in posizione numerica",
+  cfErr.number === "BNCLCU85B15F205X" && cfErr.holder === "Luca Bianchi");
+const mrz = parseOcrText(
+  "IDITACA12345AA7<<<<<<<<<<<<<<<\n8001011M3001019ITA<<<<<<<<<<<<\n" +
+  "ROSSI<<MARIO<<<<<<<<<<<<<<<<<<", "");
+check("OCR MRZ CIE: numero/intestatario/scandenza",
+  mrz.number === "CA12345AA" && mrz.holder === "Mario Rossi" &&
+  mrz.expiry === "01/01/2030");
 
 console.log(failures ? `\n${failures} controlli FALLITI` : "\nTutti i controlli superati.");
 process.exit(failures ? 1 : 0);

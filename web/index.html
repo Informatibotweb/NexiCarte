@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="referrer" content="no-referrer">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; font-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'unsafe-inline'; font-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; worker-src 'self' blob:; base-uri 'none'; form-action 'none'">
 <link rel="icon" type="image/png" href="logo.png">
 <title>NexiCarte — le tue carte, cifrate sul dispositivo</title>
 <style>
@@ -317,7 +317,9 @@ dialog[open]{animation:dialog-pop .28s cubic-bezier(.2,.9,.25,1.15) both}
   </main>
 
   <footer>NexiCarte · Nexiquar — dati solo su questo dispositivo, cifrati con la tua password.<br>
-  Barcode: JsBarcode e qrcode-generator (licenze MIT in <span class="mono">vendor/</span>), nessuna libreria da CDN.</footer>
+  Barcode: JsBarcode e qrcode-generator (licenze MIT in <span class="mono">vendor/</span>).
+  OCR locale: Tesseract.js/Tesseract (Apache-2.0, licenze in <span class="mono">vendor/</span>),
+  dati lingua italiano/inglese inclusi nel sito. Nessuna libreria da CDN, nessun dato inviato a server.</footer>
 </div>
 
 <!-- ============ DETTAGLIO ============ -->
@@ -390,6 +392,36 @@ dialog[open]{animation:dialog-pop .28s cubic-bezier(.2,.9,.25,1.15) both}
       <button type="button" class="ghost" data-close aria-label="Chiudi">✕</button>
     </div>
     <form id="cardForm" autocomplete="off">
+      <div class="notice info">
+        <strong>📸 Leggi i dati dalla foto (OCR locale)</strong><br>
+        Fotografa la carta o scegli una foto: nome, cognome, numero, scadenza e
+        codice fiscale vengono letti <strong>sul tuo dispositivo</strong> con
+        Tesseract (italiano+inglese). Nessuna foto e nessun dato vengono inviati
+        a server. Controlla sempre l'anteprima: l'OCR può sbagliare qualche
+        lettera o cifra.
+        <div class="row" style="margin-top:10px">
+          <button type="button" id="ocrBtn">📸 Fotocamera / foto carta</button>
+          <input type="file" id="ocrFile" accept="image/*" capture="environment" hidden
+                 aria-label="Foto della carta per lettura OCR">
+          <span class="small muted" id="ocrStatus" role="status"></span>
+        </div>
+        <div id="ocrPreview" hidden>
+          <p style="margin:12px 0 6px"><strong>Anteprima dati letti</strong>
+          <span class="small muted" id="ocrConfidence"></span></p>
+          <dl class="kv" id="ocrFields"></dl>
+          <details>
+            <summary class="small">Testo letto dalla foto</summary>
+            <pre class="small" id="ocrRaw" style="white-space:pre-wrap"></pre>
+          </details>
+          <div class="row" style="margin-top:10px">
+            <button type="button" class="primary" id="ocrUseBtn">Usa questi dati</button>
+            <button type="button" id="ocrDiscardBtn">Scarta</button>
+          </div>
+          <p class="small muted">«Usa questi dati» compila il modulo qui sotto:
+          puoi ancora modificare tutto prima di salvare. Se non hai già una
+          foto fronte, la foto letta viene usata anche come foto fronte.</p>
+        </div>
+      </div>
       <div class="grid2">
         <div>
           <label for="fType">Tipo</label>
@@ -488,6 +520,7 @@ dialog[open]{animation:dialog-pop .28s cubic-bezier(.2,.9,.25,1.15) both}
   </div>
 </dialog>
 
+<script src="ocr-parse.js"></script>
 <script src="vendor/JsBarcode.all.min.js"></script>
 <script src="vendor/qrcode.min.js"></script>
 <script>
@@ -694,6 +727,7 @@ function showApp() {
 }
 function lock() {
   stopScan();
+  stopOcr();
   hideReveal();
   hidePay();
   vaultKey = null;
@@ -729,7 +763,9 @@ function touchActivity() {
    Al rientro serve sempre la password. Il selettore file imposta pickerOpen. */
 let pickerOpen = false;
 document.addEventListener("visibilitychange", () => {
-  if (document.hidden && vaultKey) lock();
+  // pickerOpen: fotocamera/selettore file di sistema aperti (max 60s),
+  // altrimenti fotografare la carta per l'OCR bloccherebbe tutto
+  if (document.hidden && vaultKey && !pickerOpen) lock();
 });
 window.addEventListener("pagehide", () => { if (vaultKey) lock(); });
 window.addEventListener("blur", () => { if (vaultKey && !pickerOpen) lock(); });
@@ -1053,6 +1089,9 @@ function openForm(card) {
   setPhotoPreview("front", formFront);
   setPhotoPreview("back", formBack);
   $("formError").textContent = "";
+  ocrPending = null;
+  $("ocrPreview").hidden = true;
+  $("ocrStatus").textContent = "";
   $("scanHint").textContent = ("BarcodeDetector" in window)
     ? "Oppure scrivi il valore a mano."
     : "Scansione fotocamera non supportata da questo browser: inserisci il valore a mano.";
@@ -1153,6 +1192,170 @@ function stopScan() {
   }
   const video = $("scanVideo");
   if (video) video.srcObject = null;
+}
+
+/* ---------- OCR locale da foto (Tesseract.js, nessun server) ----------
+   Libreria, core WASM e dati lingua ita+eng sono file di questo stesso sito
+   (vendor/): la foto non lascia mai il dispositivo. Il worker viene creato
+   alla prima lettura e riusato; cacheMethod "none" = niente copie in
+   IndexedDB. Anteprima obbligatoria: i dati compilano il modulo solo dopo
+   conferma, e restano modificabili prima di salvare. */
+let ocrWorker = null;
+let ocrPending = null;   // {parsed, file} in attesa di conferma
+let ocrBusy = false;
+function loadTesseractScript() {
+  if (window.Tesseract) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    const s = document.createElement("script");
+    s.src = "vendor/tesseract.min.js";
+    s.onload = resolve;
+    s.onerror = () => reject(new Error("libreria OCR non caricata"));
+    document.head.appendChild(s);
+  });
+}
+async function getOcrWorker(onProgress) {
+  await loadTesseractScript();
+  if (!ocrWorker) {
+    ocrWorker = await window.Tesseract.createWorker("ita+eng", 1, {
+      workerPath: "vendor/worker.min.js",
+      corePath: "vendor/tesseract-core-lstm.wasm.js",
+      langPath: "vendor/tessdata",
+      gzip: true,
+      cacheMethod: "none",
+      logger: (m) => {
+        if (onProgress && m && m.status === "recognizing text") {
+          onProgress(Math.round((m.progress || 0) * 100));
+        }
+      }
+    });
+  }
+  return ocrWorker;
+}
+function stopOcr() {
+  ocrPending = null;
+  if (ocrWorker) {
+    const w = ocrWorker;
+    ocrWorker = null;
+    if (w.terminate) w.terminate().catch(() => {});
+  }
+  const p = $("ocrPreview");
+  if (p) p.hidden = true;
+}
+async function ocrFromFile(file) {
+  if (!file || ocrBusy) return;
+  ocrBusy = true;
+  const status = $("ocrStatus");
+  $("ocrPreview").hidden = true;
+  ocrPending = null;
+  // l'OCR può durare più dell'auto-blocco: l'utente è presente e sta aspettando
+  const keepAlive = setInterval(() => { if (vaultKey) touchActivity(); }, 10000);
+  try {
+    status.textContent = "Preparo la foto…";
+    const bitmap = typeof createImageBitmap === "function"
+      ? await createImageBitmap(file).catch(() => null) : null;
+    let source = bitmap, w, h;
+    if (bitmap) { w = bitmap.width; h = bitmap.height; }
+    else {
+      source = await new Promise((resolve, reject) => {
+        const img = new Image();
+        const url = URL.createObjectURL(file);
+        img.onload = () => { URL.revokeObjectURL(url); resolve(img); };
+        img.onerror = () => { URL.revokeObjectURL(url); reject(new Error("immagine")); };
+        img.src = url;
+      });
+      w = source.naturalWidth; h = source.naturalHeight;
+    }
+    // barcode/QR dalla stessa foto, se il browser lo supporta
+    let barcodeValue = "", barcodeFormat = "";
+    if ("BarcodeDetector" in window) {
+      try {
+        const det = new BarcodeDetector({
+          formats: ["code_128", "ean_13", "qr_code", "code_39"]
+        });
+        const found = await det.detect(source);
+        if (found && found.length && found[0].rawValue) {
+          barcodeValue = found[0].rawValue;
+          barcodeFormat = { code_128: "CODE128", ean_13: "EAN13", qr_code: "QR" }[found[0].format] || "CODE128";
+        }
+      } catch (e) { /* barcode non leggibile: resta l'OCR */ }
+    }
+    const scale = Math.min(1, 2000 / Math.max(w, h));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(w * scale));
+    canvas.height = Math.max(1, Math.round(h * scale));
+    const ctx = canvas.getContext("2d");
+    ctx.drawImage(source, 0, 0, canvas.width, canvas.height);
+    if (bitmap && bitmap.close) bitmap.close();
+    const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.92));
+    status.textContent = "Carico il motore OCR locale (prima volta più lenta)…";
+    const worker = await getOcrWorker((pct) => {
+      status.textContent = "Leggo la carta sul dispositivo… " + pct + "%";
+    });
+    status.textContent = "Leggo la carta sul dispositivo…";
+    const { data } = await worker.recognize(blob || file);
+    const parsed = window.NexiOcrParse.parseOcrText(data.text || "", $("fType").value);
+    if (barcodeValue && !parsed.barcodeValue) {
+      parsed.barcodeValue = barcodeValue;
+      parsed.found.push("barcodeValue");
+    }
+    parsed.barcodeFormat = barcodeFormat;
+    ocrPending = { parsed: parsed, file: file };
+    showOcrPreview(parsed, data.text || "", Math.round(data.confidence || 0));
+    status.textContent = parsed.found.length
+      ? "Dati letti: controlla l'anteprima qui sotto."
+      : "Non ho riconosciuto dati utili: riprova con foto più dritta/luminosa o compila a mano.";
+  } catch (e) {
+    status.textContent = "Lettura OCR non riuscita su questo browser: compila i dati a mano qui sotto.";
+  } finally {
+    clearInterval(keepAlive);
+    ocrBusy = false;
+    if (vaultKey) touchActivity();
+  }
+}
+function showOcrPreview(parsed, rawText, confidence) {
+  const labels = { type: "Tipo", title: "Titolo", holder: "Intestatario",
+    number: "Numero", expiry: "Scadenza", barcodeValue: "Codice a barre",
+    notes: "Note" };
+  const rows = [];
+  for (const k of ["type", "title", "holder", "number", "expiry", "barcodeValue", "notes"]) {
+    if (!parsed[k]) continue;
+    const value = k === "type" ? (KIND_LABEL[parsed[k]] || parsed[k]) : parsed[k];
+    rows.push("<dt>" + labels[k] + "</dt><dd>" + esc(value) + "</dd>");
+  }
+  $("ocrFields").innerHTML = rows.length ? rows.join("") :
+    "<dt>Dati</dt><dd>Nessun campo riconosciuto</dd>";
+  $("ocrConfidence").textContent = confidence
+    ? "· affidabilità lettura circa " + confidence + "% (controlla comunque ogni campo)" : "";
+  $("ocrRaw").textContent = rawText.trim() || "(nessun testo)";
+  $("ocrPreview").hidden = false;
+}
+async function useOcrData() {
+  if (!ocrPending) return;
+  const parsed = ocrPending.parsed;
+  const file = ocrPending.file;
+  if (parsed.type && KIND_LABEL[parsed.type]) $("fType").value = parsed.type;
+  if (parsed.title && !$("fTitle").value.trim()) $("fTitle").value = parsed.title;
+  if (parsed.holder) $("fHolder").value = parsed.holder;
+  if (parsed.number) $("fNumber").value = parsed.number;
+  if (parsed.expiry) $("fExpiry").value = parsed.expiry;
+  if (parsed.barcodeValue) {
+    $("fBarcodeValue").value = parsed.barcodeValue;
+    $("fBarcodeFormat").value = parsed.barcodeFormat || "CODE128";
+  }
+  if (parsed.notes) {
+    const cur = $("fNotes").value.trim();
+    $("fNotes").value = cur ? cur + "\n" + parsed.notes : parsed.notes;
+  }
+  if (!formFront && file) {
+    try {
+      formFront = await photoToDataUrl(file);
+      setPhotoPreview("front", formFront);
+    } catch (e) { /* foto fronte facoltativa */ }
+  }
+  ocrPending = null;
+  $("ocrPreview").hidden = true;
+  $("ocrStatus").textContent = "Modulo compilato dalla foto: controlla e correggi prima di salvare.";
+  $("fTitle").focus();
 }
 
 /* ---------- export / import / cambio password ---------- */
@@ -1316,6 +1519,18 @@ function init() {
   $("frontRemove").addEventListener("click", () => { formFront = ""; $("fFront").value = ""; setPhotoPreview("front", ""); });
   $("backRemove").addEventListener("click", () => { formBack = ""; $("fBack").value = ""; setPhotoPreview("back", ""); });
   $("scanBtn").addEventListener("click", startScan);
+  $("ocrBtn").addEventListener("click", () => $("ocrFile").click());
+  $("ocrFile").addEventListener("change", (ev) => {
+    const f = ev.target.files && ev.target.files[0];
+    ev.target.value = "";
+    if (f) ocrFromFile(f);
+  });
+  $("ocrUseBtn").addEventListener("click", useOcrData);
+  $("ocrDiscardBtn").addEventListener("click", () => {
+    ocrPending = null;
+    $("ocrPreview").hidden = true;
+    $("ocrStatus").textContent = "Dati letti scartati: compila a mano.";
+  });
 
   $("cardForm").addEventListener("submit", async (ev) => {
     ev.preventDefault();

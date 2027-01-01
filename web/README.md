@@ -1,8 +1,8 @@
 # NexiCarte — sito web statico
 
 Pagina singola (`index.html`) + librerie locali in `vendor/`. Nessun CDN e
-nessuna chiamata di rete a runtime (CSP `connect-src 'none'`): tutto avviene
-sul dispositivo. Va servita da HTTPS o `localhost` perché WebCrypto richiede
+nessun dato inviato a server (CSP `connect-src 'self'`: solo i file OCR
+vendorizzati di questo stesso sito): tutto avviene sul dispositivo. Va servita da HTTPS o `localhost` perché WebCrypto richiede
 un contesto sicuro.
 
 ## Formato vault (condiviso con Android — non cambiare)

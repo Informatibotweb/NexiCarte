@@ -17,6 +17,10 @@ import android.content.SharedPreferences;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Color;
+import android.graphics.Matrix;
+import android.media.ExifInterface;
+import android.provider.MediaStore;
+import android.widget.CheckBox;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.hardware.biometrics.BiometricManager;
@@ -48,8 +52,15 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import com.google.zxing.BarcodeFormat;
+import com.google.zxing.BinaryBitmap;
+import com.google.zxing.DecodeHintType;
+import com.google.zxing.MultiFormatReader;
 import com.google.zxing.MultiFormatWriter;
+import com.google.zxing.RGBLuminanceSource;
+import com.google.zxing.Result;
 import com.google.zxing.common.BitMatrix;
+import com.google.zxing.common.HybridBinarizer;
+import com.googlecode.tesseract.android.TessBaseAPI;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -61,6 +72,7 @@ import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.security.KeyStore;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ExecutorService;
@@ -90,7 +102,7 @@ public class MainActivity extends Activity {
             + "per questo NexiCarte non lo chiede e non lo salva mai. Quando ti serve, "
             + "leggilo dalla carta vera.";
     private static final int REQ_PHOTO_FRONT = 11, REQ_PHOTO_BACK = 12, REQ_SCAN = 13,
-            REQ_EXPORT = 14, REQ_IMPORT = 15;
+            REQ_EXPORT = 14, REQ_IMPORT = 15, REQ_OCR_CAMERA = 16, REQ_OCR_PICK = 17;
     private static final String BIO_ALIAS = "nexicarte_bio";
     private static final int[] PALETTE = {0xFF7C3AED, 0xFF0891B2, 0xFFDB2777, 0xFF059669,
             0xFFD97706, 0xFF2563EB, 0xFFDC2626, 0xFF334155};
@@ -1202,6 +1214,22 @@ public class MainActivity extends Activity {
         warn.setPadding(0, dp(6), 0, 0);
         root.addView(warn);
 
+        // OCR locale: fotocamera o foto -> anteprima -> conferma -> modulo.
+        // La foto non lascia il telefono (Tesseract ita+eng sul dispositivo).
+        TextView ocrInfo = text("📸 Leggi i dati dalla foto (OCR locale): nome, "
+                + "cognome, numero, scadenza e codice fiscale vengono letti sul "
+                + "telefono, senza inviare niente a server. Controlla sempre "
+                + "l'anteprima: l'OCR può sbagliare qualche lettera o cifra.",
+                14, MUTED, false);
+        ocrInfo.setPadding(0, dp(14), 0, 0);
+        root.addView(ocrInfo);
+        Button ocrCam = button("📸 Fotografa la carta e leggi i dati", true);
+        ocrCam.setOnClickListener(v -> startOcrCamera());
+        root.addView(ocrCam);
+        Button ocrPick = button("🖼 Leggi i dati da una foto", false);
+        ocrPick.setOnClickListener(v -> startOcrPick());
+        root.addView(ocrPick);
+
         root.addView(label("Sezione e tipo"));
         fType = spinner(TYPE_LABELS, indexOf(TYPE_VALUES,
                 c != null ? normalizedType(c.optString("type", "other")) : "identity"));
@@ -1338,6 +1366,240 @@ public class MainActivity extends Activity {
         }
     }
 
+    // ---------- OCR locale da fotocamera / foto ----------
+    private void startOcrCamera() {
+        try {
+            File f = PhotoProvider.ocrFile(this);
+            if (f.exists()) f.delete();
+            Intent i = new Intent(MediaStore.ACTION_IMAGE_CAPTURE);
+            i.putExtra(MediaStore.EXTRA_OUTPUT, PhotoProvider.ocrUri());
+            i.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                    | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            externalFlow = true;
+            startActivityForResult(i, REQ_OCR_CAMERA);
+        } catch (Exception e) {
+            externalFlow = false;
+            toast("Fotocamera non disponibile: scegli una foto");
+            startOcrPick();
+        }
+    }
+
+    private void startOcrPick() {
+        externalFlow = true;
+        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        i.setType("image/*");
+        i.addCategory(Intent.CATEGORY_OPENABLE);
+        startActivityForResult(i, REQ_OCR_PICK);
+    }
+
+    /** Decodifica con campionamento (max ~2000px) e rotazione EXIF. */
+    private Bitmap decodeForOcr(Uri uri) {
+        try {
+            BitmapFactory.Options bounds = new BitmapFactory.Options();
+            bounds.inJustDecodeBounds = true;
+            try (InputStream in = getContentResolver().openInputStream(uri)) {
+                BitmapFactory.decodeStream(in, null, bounds);
+            }
+            int sample = 1;
+            while (Math.max(bounds.outWidth, bounds.outHeight) / (sample * 2) >= 2000) {
+                sample *= 2;
+            }
+            BitmapFactory.Options opts = new BitmapFactory.Options();
+            opts.inSampleSize = sample;
+            Bitmap bmp;
+            try (InputStream in = getContentResolver().openInputStream(uri)) {
+                bmp = BitmapFactory.decodeStream(in, null, opts);
+            }
+            if (bmp == null) return null;
+            int max = Math.max(bmp.getWidth(), bmp.getHeight());
+            if (max > 2000) {
+                float scale = 2000f / max;
+                bmp = Bitmap.createScaledBitmap(bmp,
+                        Math.round(bmp.getWidth() * scale),
+                        Math.round(bmp.getHeight() * scale), true);
+            }
+            try (InputStream in = getContentResolver().openInputStream(uri)) {
+                int orientation = new ExifInterface(in).getAttributeInt(
+                        ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL);
+                int degrees = orientation == ExifInterface.ORIENTATION_ROTATE_90 ? 90
+                        : orientation == ExifInterface.ORIENTATION_ROTATE_180 ? 180
+                        : orientation == ExifInterface.ORIENTATION_ROTATE_270 ? 270 : 0;
+                if (degrees != 0) {
+                    Matrix m = new Matrix();
+                    m.postRotate(degrees);
+                    bmp = Bitmap.createBitmap(bmp, 0, 0,
+                            bmp.getWidth(), bmp.getHeight(), m, true);
+                }
+            } catch (Exception ignored) {}
+            return bmp;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /** Copia i dati lingua dagli assets nella cartella privata (una volta). */
+    private File ensureTessdata() throws Exception {
+        File dir = new File(getFilesDir(), "tessdata");
+        if (!dir.exists()) dir.mkdirs();
+        for (String lang : new String[]{"ita", "eng"}) {
+            File out = new File(dir, lang + ".traineddata");
+            long assetSize;
+            try (InputStream in = getAssets().open("tessdata/" + lang + ".traineddata")) {
+                assetSize = in.available();
+                if (out.exists() && out.length() == assetSize) continue;
+                try (OutputStream os = new java.io.FileOutputStream(out)) {
+                    byte[] buf = new byte[65536];
+                    int n;
+                    while ((n = in.read(buf)) > 0) os.write(buf, 0, n);
+                }
+            }
+        }
+        return getFilesDir();
+    }
+
+    private void runOcr(Bitmap bmp, String frontDataUrl) {
+        if (bmp == null) { toast("Foto non leggibile: riprova o compila a mano"); return; }
+        // l'OCR può durare più dell'auto-blocco: l'utente è presente
+        handler.removeCallbacks(autoLock);
+        handler.postDelayed(autoLock, 180_000);
+        AlertDialog progress = new AlertDialog.Builder(this)
+                .setTitle("Leggo la carta…")
+                .setMessage("OCR locale sul telefono (italiano+inglese), "
+                        + "nessun dato viene inviato a server. "
+                        + "La prima volta può metterci qualche secondo in più.")
+                .setCancelable(false)
+                .show();
+        final String typeHint = fType != null
+                ? TYPE_VALUES[fType.getSelectedItemPosition()] : "";
+        io.execute(() -> {
+            String rawText = "";
+            int confidence = 0;
+            String barcodeValue = "", barcodeFormat = "";
+            try {
+                // barcode/QR dalla stessa foto
+                try {
+                    int w = bmp.getWidth(), h = bmp.getHeight();
+                    int[] pixels = new int[w * h];
+                    bmp.getPixels(pixels, 0, w, 0, 0, w, h);
+                    MultiFormatReader reader = new MultiFormatReader();
+                    Map<DecodeHintType, Object> hints =
+                            new java.util.EnumMap<>(DecodeHintType.class);
+                    hints.put(DecodeHintType.POSSIBLE_FORMATS, java.util.Arrays.asList(
+                            BarcodeFormat.CODE_128, BarcodeFormat.EAN_13,
+                            BarcodeFormat.QR_CODE, BarcodeFormat.CODE_39));
+                    hints.put(DecodeHintType.TRY_HARDER, Boolean.TRUE);
+                    reader.setHints(hints);
+                    Result r = reader.decodeWithState(new BinaryBitmap(
+                            new HybridBinarizer(new RGBLuminanceSource(w, h, pixels))));
+                    barcodeValue = r.getText();
+                    barcodeFormat = r.getBarcodeFormat().name();
+                } catch (Exception ignored) {}
+                File dataPath = ensureTessdata();
+                TessBaseAPI api = new TessBaseAPI();
+                try {
+                    if (api.init(dataPath.getAbsolutePath(), "ita+eng",
+                            TessBaseAPI.OEM_LSTM_ONLY)) {
+                        api.setPageSegMode(TessBaseAPI.PageSegMode.PSM_AUTO);
+                        api.setImage(bmp);
+                        rawText = api.getUTF8Text();
+                        confidence = api.meanConfidence();
+                    }
+                } finally {
+                    api.recycle();
+                }
+            } catch (Exception ignored) {}
+            final String fRaw = rawText == null ? "" : rawText;
+            final int fConf = confidence;
+            final String fBarcode = barcodeValue, fFormat = barcodeFormat;
+            runOnUiThread(() -> {
+                progress.dismiss();
+                if (cards == null) return; // bloccato nel frattempo
+                armAutoLock();
+                java.util.Map<String, String> parsed = OcrParse.parse(fRaw, typeHint);
+                if (!fBarcode.isEmpty() && parsed.get("barcodeValue").isEmpty()) {
+                    parsed.put("barcodeValue", fBarcode);
+                }
+                showOcrPreview(parsed, fRaw, fConf, fFormat, frontDataUrl);
+            });
+        });
+    }
+
+    private void showOcrPreview(java.util.Map<String, String> parsed, String rawText,
+                                int confidence, String barcodeFormat,
+                                String frontDataUrl) {
+        String[][] labels = {
+                {"type", "Tipo"}, {"title", "Titolo"}, {"holder", "Intestatario"},
+                {"number", "Numero"}, {"expiry", "Scadenza"},
+                {"barcodeValue", "Codice a barre"}, {"notes", "Note"}};
+        StringBuilder sb = new StringBuilder();
+        boolean any = false;
+        for (String[] pair : labels) {
+            String v = parsed.get(pair[0]);
+            if (v == null || v.isEmpty()) continue;
+            any = true;
+            sb.append(pair[1]).append(": ")
+                    .append(pair[0].equals("type") ? typeLabel(v) : v).append("\n");
+        }
+        if (!any) {
+            sb.append("Nessun campo riconosciuto.\n"
+                    + "Riprova con foto più dritta e luminosa, oppure compila a mano.\n");
+        }
+        if (confidence > 0) {
+            sb.append("\nAffidabilità lettura circa ").append(confidence)
+                    .append("%: controlla comunque ogni campo.\n");
+        }
+        sb.append("\n--- Testo letto ---\n").append(rawText.trim());
+        LinearLayout box = column(16);
+        TextView tv = text(sb.toString(), 15, TEXT, false);
+        box.addView(tv);
+        CheckBox usePhoto = new CheckBox(this);
+        usePhoto.setText("Usa anche come foto fronte");
+        usePhoto.setChecked(photoFront.isEmpty() && frontDataUrl != null
+                && !frontDataUrl.isEmpty());
+        usePhoto.setEnabled(frontDataUrl != null && !frontDataUrl.isEmpty());
+        box.addView(usePhoto);
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(box);
+        new AlertDialog.Builder(this)
+                .setTitle("Anteprima dati letti")
+                .setView(scroll)
+                .setPositiveButton("Usa questi dati", (d, w) ->
+                        applyOcr(parsed, barcodeFormat,
+                                usePhoto.isChecked() ? frontDataUrl : null))
+                .setNegativeButton("Scarta", null)
+                .show();
+    }
+
+    private void applyOcr(java.util.Map<String, String> parsed, String barcodeFormat,
+                          String frontDataUrl) {
+        if (fType == null) return;
+        String type = parsed.get("type");
+        int ti = indexOf(TYPE_VALUES, type);
+        if (ti >= 0) fType.setSelection(ti);
+        if (!parsed.get("title").isEmpty() && fTitle.getText().toString().trim().isEmpty()) {
+            fTitle.setText(parsed.get("title"));
+        }
+        if (!parsed.get("holder").isEmpty()) fHolder.setText(parsed.get("holder"));
+        if (!parsed.get("number").isEmpty()) fNumber.setText(parsed.get("number"));
+        if (!parsed.get("expiry").isEmpty()) fExpiry.setText(parsed.get("expiry"));
+        if (!parsed.get("barcodeValue").isEmpty()) {
+            fBarcode.setText(parsed.get("barcodeValue"));
+            int fi = indexOf(FORMAT_VALUES, barcodeFormat);
+            fFormat.setSelection(fi >= 0 ? fi : 0);
+        }
+        if (!parsed.get("notes").isEmpty()) {
+            String cur = fNotes.getText().toString().trim();
+            fNotes.setText(cur.isEmpty() ? parsed.get("notes")
+                    : cur + "\n" + parsed.get("notes"));
+        }
+        if (frontDataUrl != null && !frontDataUrl.isEmpty()) {
+            photoFront = frontDataUrl;
+            Bitmap bmp = decodeDataUrl(photoFront);
+            if (bmp != null && imgFront != null) imgFront.setImageBitmap(bmp);
+        }
+        toast("Modulo compilato dalla foto: controlla e correggi prima di salvare");
+    }
+
     // ---------- foto / scansione / export / import ----------
     private void pickPhoto(int request) {
         externalFlow = true;
@@ -1377,9 +1639,28 @@ public class MainActivity extends Activity {
         super.onActivityResult(request, result, data);
         externalFlow = false;
         if (cards != null) armAutoLock();
+        if (request == REQ_OCR_CAMERA) {
+            // la fotocamera di sistema può non restituire data: la foto è nel file
+            File f = PhotoProvider.ocrFile(this);
+            if (result == RESULT_OK && f.exists() && f.length() > 0) {
+                Uri uri = PhotoProvider.ocrUri();
+                Bitmap bmp = decodeForOcr(uri);
+                String front = photoToDataUrl(uri);
+                f.delete();
+                runOcr(bmp, front);
+            } else {
+                if (f.exists()) f.delete();
+                toast("Foto annullata: compila a mano o riprova");
+            }
+            return;
+        }
         if (result != RESULT_OK || data == null) return;
         try {
-            if (request == REQ_SCAN) {
+            if (request == REQ_OCR_PICK) {
+                Uri uri = data.getData();
+                if (uri == null) return;
+                runOcr(decodeForOcr(uri), photoToDataUrl(uri));
+            } else if (request == REQ_SCAN) {
                 String value = data.getStringExtra("value");
                 String format = data.getStringExtra("format");
                 if (value != null && fBarcode != null) {

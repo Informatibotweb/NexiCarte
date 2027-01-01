@@ -33,3 +33,11 @@ Codice senza segreti. Librerie: ZXing (Apache-2.0) su Android; librerie web vend
 - **Pagamenti**: Credito, Debito, Gift card, Altre; le carte esistenti `payment` restano visibili come Credito/Debito.
 - Grafica e animazioni originali ispirate a pattern UI moderni visti su Figma/CodePen: aurora/glass sul web, ingresso scaglionato delle carte, shine, micro-pressione Android e supporto `prefers-reduced-motion`. Nessun codice, asset o design proprietario copiato.
 - Sicurezza, vault ed uscita diretta dopo password/impronta invariati.
+
+## 1.4.0 — OCR locale da fotocamera
+- **Fotografa la carta, i dati si compilano da soli**: nel modulo carta, «📸 Fotografa la carta e leggi i dati» (Android: fotocamera di sistema, foto in cache privata cancellata dopo la lettura, mai in galleria; web: fotocamera/selettore foto) oppure «Leggi i dati da una foto».
+- **OCR solo sul dispositivo**: Tesseract (italiano+inglese, dati lingua inclusi) — Android Tesseract4Android 4.9.0 (librerie native arm64/armv7, `android/libs/`), web Tesseract.js 5.1.1 vendorizzato in `web/vendor/` con core WASM e `vendor/tessdata/`. Nessuna foto e nessun dato vengono inviati a server; sul web la CSP consente solo file dello stesso sito (`connect-src 'self'`).
+- **Anteprima e conferma obbligatorie**: tipo, titolo, intestatario, numero, scadenza, codice a barre (letto anche dalla stessa foto) e note vengono mostrati con affidabilità e testo letto; «Usa questi dati» compila il modulo, tutto resta modificabile prima di salvare. Fallback manuale sempre disponibile.
+- Riconosce: tessera sanitaria (codice fiscale con correzione errori OCR, numero tessera 20 cifre come barcode), patente (campi 1/2/4b/5/9), carta d'identità (numero documento e MRZ CIE), carte di pagamento/gift (numero con controllo Luhn, scadenza, intestatario). Parser condiviso web/Android (`web/ocr-parse.js` / `OcrParse.java`) con test.
+- Precisione onesta: ottima su foto dritte e luminose, può sbagliare lettere/cifre su foto storte, riflessi o caratteri in rilievo (carte di pagamento): controllare sempre l'anteprima. Il CVV non viene mai chiesto, letto o salvato.
+- Licenze: Tesseract/Tesseract.js/Tesseract4Android Apache-2.0 (testi in `web/vendor/` e `android/assets/`), dati lingua tessdata_fast Apache-2.0.
