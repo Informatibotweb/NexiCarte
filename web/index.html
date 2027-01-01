@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="referrer" content="no-referrer">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; font-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<link rel="icon" type="image/png" href="logo.png">
 <title>NexiCarte — le tue carte, cifrate sul dispositivo</title>
 <style>
 /* Grafica Xiaomi HyperOS (miuix): MiSans + icone ROM in hyperos/, vedi ATTRIBUZIONE-XIAOMI.txt */
@@ -125,22 +126,7 @@ footer{color:var(--muted);font-size:.88rem;text-align:center;margin-top:26px;lin
 <body>
 <div class="wrap">
   <header class="top glass">
-    <!-- Logo NexiCarte: carta con croce sanitaria e onde contactless, gradiente violetto/ciano su fondo chiaro -->
-    <svg class="logo" viewBox="0 0 96 96" role="img" aria-label="Logo NexiCarte">
-      <defs>
-        <linearGradient id="ncg" x1="0" y1="0" x2="1" y2="1">
-          <stop offset="0" stop-color="#7c3aed"/><stop offset="1" stop-color="#06b6d4"/>
-        </linearGradient>
-      </defs>
-      <rect x="6" y="18" width="84" height="60" rx="14" fill="url(#ncg)"/>
-      <rect x="6" y="18" width="84" height="60" rx="14" fill="none" stroke="rgba(255,255,255,.65)" stroke-width="2"/>
-      <path d="M6 32 Q48 20 90 32 L90 18 Q90 18 76 18 L20 18 Q6 18 6 32 Z" fill="rgba(255,255,255,.28)"/>
-      <rect x="16" y="42" width="20" height="15" rx="4" fill="rgba(255,255,255,.9)"/>
-      <path d="M26 45v9M21.5 49.5h9" stroke="#7c3aed" stroke-width="3.4" stroke-linecap="round"/>
-      <path d="M58 44a10 10 0 0 1 0 14M66 39a17 17 0 0 1 0 24M74 34a24 24 0 0 1 0 34"
-            fill="none" stroke="#ffffff" stroke-width="4" stroke-linecap="round"/>
-      <rect x="16" y="66" width="34" height="5" rx="2.5" fill="rgba(255,255,255,.85)"/>
-    </svg>
+    <img class="logo" src="logo.png" alt="Logo NexiCarte" width="56" height="56">
     <div>
       <h1>NexiCarte</h1>
       <p>Carta sanitaria e carte di pagamento, cifrate solo su questo dispositivo.</p>
@@ -207,8 +193,7 @@ footer{color:var(--muted);font-size:.88rem;text-align:center;margin-top:26px;lin
       <ul>
         <li><strong>Solo locale:</strong> le carte restano cifrate in questo browser (localStorage).
         Nessun server, nessun account, nessuna sincronizzazione.</li>
-        <li><strong>Non sostituisce il wallet della banca né l'NFC:</strong> NexiCarte mostra numeri
-        e codici a barre, ma non può pagare contactless né sostituire la carta fisica dove è richiesta.</li>
+        <li><strong>Pagare online sì, contactless no:</strong> NexiCarte ti aiuta a pagare online mostrando/copiando numero e scadenza per 10 secondi dopo conferma password (CVV solo dalla carta vera). Non sostituisce il wallet della banca: il tap-to-pay NFC richiede banca, tokenizzazione e certificazione. Può leggere tag NFC e scrivere codici su tag scrivibili.</li>
         <li><strong>La sicurezza dipende dalla tua password e dal dispositivo:</strong> chi ha il
         dispositivo sbloccato e la password può leggere le carte. Usa un blocco schermo serio e una
         password lunga e unica.</li>
@@ -255,6 +240,15 @@ footer{color:var(--muted);font-size:.88rem;text-align:center;margin-top:26px;lin
         <label class="btn" for="importFileApp" style="margin:0">⬆ Importa archivio cifrato</label>
         <input type="file" id="importFileApp" accept=".json,application/json" hidden>
         <button type="button" id="changePwToggle">Cambia password</button>
+        <button type="button" id="nfcReadBtn">📶 NFC: leggi tag / carta</button>
+      </div>
+      <p class="small muted" id="nfcMsg" role="status"></p>
+      <p class="small muted">NFC onesto: NexiCarte può <strong>leggere tag NFC</strong> (UID e
+      contenuto NDEF, dove il browser lo permette: Chrome su Android) e scrivere il codice di una
+      carta su un tag scrivibile. <strong>Non può pagare contactless</strong>: il tap-to-pay richiede
+      banca, tokenizzazione e certificazione (wallet bancario/Google Wallet). Leggere una carta
+      bancaria non la clona.</p>
+      <div class="row">
       </div>
       <p class="error" id="archiveError" role="alert"></p>
       <p class="notice ok" id="archiveOk" hidden></p>
@@ -298,8 +292,38 @@ footer{color:var(--muted);font-size:.88rem;text-align:center;margin-top:26px;lin
     </dl>
     <div class="notice warn"><strong>Non salvare mai il CVV.</strong> Se compare in una foto del retro, elimina la foto e rifalla coprendolo.</div>
     <div class="row">
-      <button type="button" class="primary" id="revealBtn">👁 Mostra numero e codice (15 s)</button>
+      <button type="button" class="primary" id="revealBtn">👁 Mostra numero e codice (10 s)</button>
       <span class="countdown" id="revealCountdown" hidden></span>
+    </div>
+    <div class="row" style="margin-top:10px">
+      <button type="button" class="primary" id="payBtn" hidden>💳 Paga online in sicurezza</button>
+      <button type="button" id="nfcWriteBtn" hidden>📶 Scrivi codice su tag NFC</button>
+    </div>
+    <div id="payArea" hidden>
+      <div class="notice info"><strong>Come pagare online in sicurezza</strong>
+      <ol style="margin:8px 0 0;padding-left:20px;line-height:1.6">
+        <li>Apri il sito/app del negozio e vai al pagamento con carta.</li>
+        <li>Copia qui numero, scadenza e intestatario e incollali nei campi.</li>
+        <li>Il CVV (3 cifre sul retro) leggilo dalla carta vera e scrivilo solo nel sito
+        del negozio: NexiCarte non lo chiede e non lo salva mai.</li>
+        <li>Controlla importo e nome del negozio prima di confermare; conferma in app banca/SMS
+        solo pagamenti iniziati da te.</li>
+      </ol>
+      I dati si nascondono tra <span class="countdown" id="payCountdown">10</span> s e la
+      clipboard si svuota da sola dopo 20 s dalla copia.</div>
+      <dl class="kv">
+        <dt>Numero</dt><dd class="mono" id="payNumber">—</dd>
+        <dt>Scadenza</dt><dd id="payExpiry">—</dd>
+        <dt>Intestatario</dt><dd id="payHolder">—</dd>
+      </dl>
+      <div class="row">
+        <button type="button" class="primary" id="copyNumberBtn">Copia numero</button>
+        <button type="button" id="copyExpiryBtn">Copia scadenza</button>
+        <button type="button" id="copyHolderBtn">Copia intestatario</button>
+        <button type="button" id="payQrBtn">QR dati pagamento (solo per te)</button>
+      </div>
+      <div class="barcode-box" id="payQrBox" hidden></div>
+      <p class="small muted" id="payMsg" role="status"></p>
     </div>
     <div id="barcodeArea" hidden>
       <div class="barcode-box" id="barcodeBox"></div>
@@ -604,6 +628,7 @@ function showApp() {
 function lock() {
   stopScan();
   hideReveal();
+  hidePay();
   vaultKey = null;
   vaultMeta = null;
   cards = [];
@@ -688,6 +713,9 @@ function openDetail(id) {
   $("detailExpiry").textContent = c.expiry || "—";
   $("detailNotes").textContent = c.notes || "—";
   $("revealBtn").hidden = !(c.number || (c.barcodeValue && c.barcodeFormat));
+  $("payBtn").hidden = !(c.type === "payment" && c.number);
+  $("nfcWriteBtn").hidden = !(c.barcodeValue || c.number);
+  hidePay();
   const photos = [];
   if (c.frontPhoto) photos.push({ src: c.frontPhoto, cap: "Fronte" });
   if (c.backPhoto) photos.push({ src: c.backPhoto, cap: "Retro" });
@@ -728,6 +756,126 @@ async function reveal() {
   revealTick = setInterval(tick, 250);
   if (revealTimer) clearTimeout(revealTimer);
   revealTimer = setTimeout(hideReveal, REVEAL_MS);
+}
+let payTimer = null, payTick = null, clipTimer = null;
+function hidePay() {
+  if (payTimer) { clearTimeout(payTimer); payTimer = null; }
+  if (payTick) { clearInterval(payTick); payTick = null; }
+  $("payArea").hidden = true;
+  $("payNumber").textContent = "—"; $("payExpiry").textContent = "—";
+  $("payHolder").textContent = "—"; $("payMsg").textContent = "";
+  $("payQrBox").hidden = true; $("payQrBox").innerHTML = "";
+}
+async function copySensitive(label, value) {
+  try {
+    await navigator.clipboard.writeText(value);
+    $("payMsg").textContent = label + " copiato: incollalo nel sito del negozio. " +
+      "La clipboard si svuota tra 20 secondi.";
+    if (clipTimer) clearTimeout(clipTimer);
+    clipTimer = setTimeout(async () => {
+      try { await navigator.clipboard.writeText(""); } catch (e) {}
+    }, 20000);
+  } catch (e) {
+    $("payMsg").textContent = "Copia automatica non permessa dal browser: " +
+      "seleziona il dato qui sopra e copialo a mano.";
+  }
+}
+async function payOnline() {
+  const c = cards.find((x) => x.id === detailId);
+  if (!c) return;
+  const pw = prompt("Per sicurezza, conferma la password per pagare online:");
+  if (pw === null) return;
+  try { await decryptVault(pw, JSON.parse(localStorage.getItem(LS_KEY))); }
+  catch (e) { alert("Password errata."); return; }
+  touchActivity(); hidePay();
+  $("payArea").hidden = false;
+  $("payNumber").textContent = c.number || "—";
+  $("payExpiry").textContent = c.expiry || "—";
+  $("payHolder").textContent = c.holder || "—";
+  const until = Date.now() + REVEAL_MS;
+  const tick = () => { $("payCountdown").textContent =
+    Math.max(0, Math.ceil((until - Date.now()) / 1000)); };
+  tick();
+  payTick = setInterval(tick, 250);
+  payTimer = setTimeout(hidePay, REVEAL_MS);
+}
+function payQr() {
+  const c = cards.find((x) => x.id === detailId);
+  if (!c || typeof qrcode !== "function") return;
+  const payload = "NEXICARTE-PAY\n" + c.number.replace(/[^0-9]/g, "") + "\n" +
+    (c.expiry || "") + "\n" + (c.holder || "");
+  qrcode.stringToBytes = qrcode.stringToBytesFuncs["UTF-8"];
+  const qr = qrcode(0, "M"); qr.addData(payload); qr.make();
+  const n = qr.getModuleCount(), scale = Math.max(4, Math.floor(300 / n)), quiet = 4;
+  const size = (n + quiet * 2) * scale;
+  const canvas = document.createElement("canvas");
+  canvas.width = size; canvas.height = size;
+  const ctx = canvas.getContext("2d");
+  ctx.fillStyle = "#ffffff"; ctx.fillRect(0, 0, size, size);
+  ctx.fillStyle = "#111827";
+  for (let r = 0; r < n; r++) for (let col = 0; col < n; col++)
+    if (qr.isDark(r, col)) ctx.fillRect((col + quiet) * scale, (r + quiet) * scale, scale, scale);
+  const box = $("payQrBox"); box.innerHTML = ""; box.appendChild(canvas);
+  const cap = document.createElement("p");
+  cap.className = "small muted";
+  cap.textContent = "QR con numero e scadenza: mostralo solo a te stesso, mai a sconosciuti o siti.";
+  box.appendChild(cap); box.hidden = false;
+}
+async function nfcRead() {
+  const msg = $("nfcMsg");
+  if (!("NDEFReader" in window)) {
+    msg.textContent = "Web NFC non disponibile in questo browser (serve Chrome su Android con NFC): " +
+      "usa l'app Android NexiCarte per leggere e scrivere tag NFC.";
+    return;
+  }
+  try {
+    const reader = new NDEFReader();
+    await reader.scan();
+    msg.textContent = "Avvicina il tag NFC al retro del telefono…";
+    reader.onreading = async (ev) => {
+      let text = "";
+      for (const rec of ev.message.records) {
+        try {
+          if (rec.recordType === "text")
+            text = new TextDecoder(rec.encoding || "utf-8").decode(rec.data);
+          else if (rec.recordType === "url")
+            text = new TextDecoder().decode(rec.data);
+        } catch (e) {}
+      }
+      const uid = ev.serialNumber || "";
+      msg.textContent = "Tag letto! UID: " + (uid || "—") + (text ? " · NDEF: " + text : "");
+      if (confirm("Salvare il tag letto come carta nel vault cifrato?")) {
+        cards.push(normalizeCard({ id: newId(), type: "other", title: "Tag NFC",
+          number: uid.replace(/:/g, "").toUpperCase(), barcodeValue: text || uid,
+          barcodeFormat: "QR", notes: "Letto via NFC. UID: " + uid, color: "#06b6d4" }));
+        await persist(); renderList();
+        msg.textContent += " Salvato come carta.";
+      }
+    };
+    reader.onreadingerror = () => { msg.textContent = "Tag non leggibile, riprova."; };
+  } catch (e) {
+    msg.textContent = "NFC non avviato: " + e.message;
+  }
+}
+async function nfcWrite() {
+  const c = cards.find((x) => x.id === detailId);
+  if (!c) return;
+  const value = c.barcodeValue || c.number.replace(/[^0-9A-Za-z]/g, "");
+  if (!value) { alert("Questa carta non ha un codice da scrivere."); return; }
+  if (!("NDEFReader" in window)) {
+    alert("Web NFC non disponibile in questo browser (serve Chrome su Android): " +
+      "usa l'app Android NexiCarte per scrivere il codice su un tag NFC.");
+    return;
+  }
+  const pw = prompt("Per sicurezza, conferma la password per scrivere il codice sul tag:");
+  if (pw === null) return;
+  try { await decryptVault(pw, JSON.parse(localStorage.getItem(LS_KEY))); }
+  catch (e) { alert("Password errata."); return; }
+  try {
+    const writer = new NDEFReader();
+    await writer.write({ records: [{ recordType: "text", data: value }] });
+    alert("Codice scritto sul tag NFC.");
+  } catch (e) { alert("Scrittura NFC fallita: " + e.message); }
 }
 function renderBarcode(c) {
   const box = $("barcodeBox"), cap = $("barcodeCaption");
@@ -1049,6 +1197,22 @@ function init() {
     renderList();
   });
   $("revealBtn").addEventListener("click", reveal);
+  $("payBtn").addEventListener("click", payOnline);
+  $("nfcWriteBtn").addEventListener("click", nfcWrite);
+  $("nfcReadBtn").addEventListener("click", nfcRead);
+  $("copyNumberBtn").addEventListener("click", () => {
+    const c = cards.find((x) => x.id === detailId);
+    if (c) copySensitive("Numero", c.number.replace(/[^0-9]/g, ""));
+  });
+  $("copyExpiryBtn").addEventListener("click", () => {
+    const c = cards.find((x) => x.id === detailId);
+    if (c) copySensitive("Scadenza", c.expiry || "");
+  });
+  $("copyHolderBtn").addEventListener("click", () => {
+    const c = cards.find((x) => x.id === detailId);
+    if (c) copySensitive("Intestatario", c.holder || "");
+  });
+  $("payQrBtn").addEventListener("click", payQr);
 
   $("fFront").addEventListener("change", (ev) => onPhotoInput("front", ev.target));
   $("fBack").addEventListener("change", (ev) => onPhotoInput("back", ev.target));

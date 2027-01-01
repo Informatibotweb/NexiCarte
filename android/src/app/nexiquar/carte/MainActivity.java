@@ -1,6 +1,16 @@
 package app.nexiquar.carte;
 
 import android.app.Activity;
+import android.app.ActivityManager;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Context;
+import android.nfc.NdefMessage;
+import android.nfc.NdefRecord;
+import android.nfc.NfcAdapter;
+import android.nfc.Tag;
+import android.nfc.tech.Ndef;
+import android.nfc.tech.NdefFormatable;
 import android.app.AlertDialog;
 import android.content.Intent;
 import android.content.SharedPreferences;
@@ -97,6 +107,11 @@ public class MainActivity extends Activity {
     private boolean biometricShowing;
     private boolean busy;
     private boolean onListScreen;
+    private boolean nfcReaderActive;
+    private String nfcWriteValue; // se non null: prossimo tag = scrittura NDEF
+    private TextView nfcStatus;
+    private String lastNfcUid = "", lastNfcText = "";
+    private final Runnable clearClipboard = this::clearSensitiveClipboard;
     private Typeface fontNormal, fontMedium, fontSemibold;
 
     // stato schermata modifica
@@ -138,6 +153,12 @@ public class MainActivity extends Activity {
     public void onUserLeaveHint() {
         super.onUserLeaveHint();
         if (cards != null && !externalFlow && !biometricShowing) lock();
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (cards == null && vaultFile != null) showLock(!vaultFile.exists());
     }
 
     @Override
@@ -211,6 +232,9 @@ public class MainActivity extends Activity {
     }
 
     private void lock() {
+        stopNfcReader();
+        nfcWriteValue = null;
+        clearSensitiveClipboard();
         onListScreen = false;
         handler.removeCallbacks(autoLock);
         cards = null;
@@ -386,7 +410,6 @@ public class MainActivity extends Activity {
             Button bio = button("Sblocca con impronta / volto", false);
             bio.setOnClickListener(v -> unlockWithBiometric());
             root.addView(bio);
-            handler.postDelayed(() -> { if (cards == null) unlockWithBiometric(); }, 400);
         }
         if (!createMode) {
             Button imp = button("Importa vault cifrato…", false);
@@ -533,6 +556,28 @@ public class MainActivity extends Activity {
         Button imp = button("Importa vault cifrato…", false);
         imp.setOnClickListener(v -> startImport());
         root.addView(imp);
+        Button nfcBtn = button("📶 NFC: leggi tag / carta", false);
+        nfcBtn.setOnClickListener(v -> showNfc());
+        root.addView(nfcBtn);
+        if (isPinned()) {
+            Button unpin = button("🔓 Esci da modalità blindata (con conferma)", false);
+            unpin.setOnClickListener(v -> reauth("Esci da modalità blindata", () -> {
+                try { stopLockTask(); } catch (Exception ignored) {}
+                toast("Modalità blindata disattivata");
+                showList();
+            }));
+            root.addView(unpin);
+        } else {
+            Button pin = button("🛡 Modalità blindata: blocca Home e Recents", false);
+            pin.setOnClickListener(v -> confirmPin());
+            root.addView(pin);
+        }
+        root.addView(text("NexiCarte non compare nelle app recenti (recents) e si blocca "
+                + "appena esci. Android normale non permette a un'app di disabilitare il tasto "
+                + "Recents: la Modalità blindata (fissaggio schermo di sistema) blocca Home e "
+                + "Recents finché non la disattivi tu con conferma. Per pagare contactless "
+                + "serve il wallet della banca: NexiCarte non può emettere pagamenti NFC.",
+                13, MUTED, false));
         Button lockBtn = button("Blocca ora", false);
         lockBtn.setOnClickListener(v -> lock());
         root.addView(lockBtn);
@@ -596,6 +641,20 @@ public class MainActivity extends Activity {
                     () -> showBarcodeFullscreen(c, index)));
             root.addView(show);
         }
+        if ("payment".equals(c.optString("type")) && !c.optString("number").isEmpty()) {
+            Button pay = button("💳 Paga online in sicurezza", true);
+            pay.setOnClickListener(v -> reauth("Paga online",
+                    () -> showPayOnline(c, index)));
+            root.addView(pay);
+        }
+        if (!barcodeValueOf(c).isEmpty()) {
+            Button nfcWrite = button("📶 Scrivi codice su tag NFC", false);
+            nfcWrite.setOnClickListener(v -> reauth("Scrivi su tag NFC", () -> {
+                nfcWriteValue = barcodeValueOf(c);
+                showNfc();
+            }));
+            root.addView(nfcWrite);
+        }
         Button edit = button("Modifica", false);
         edit.setOnClickListener(v -> showEdit(index));
         root.addView(edit);
@@ -630,6 +689,308 @@ public class MainActivity extends Activity {
         p.topMargin = dp(8);
         iv.setLayoutParams(p);
         return iv;
+    }
+
+
+    // ---------- modalità blindata (screen pinning) ----------
+    private boolean isPinned() {
+        try {
+            ActivityManager am = (ActivityManager) getSystemService(ACTIVITY_SERVICE);
+            return am != null && am.getLockTaskModeState()
+                    != ActivityManager.LOCK_TASK_MODE_NONE;
+        } catch (Exception e) { return false; }
+    }
+
+    private void confirmPin() {
+        new AlertDialog.Builder(this)
+                .setTitle("Modalità blindata")
+                .setMessage("Android fissa NexiCarte sullo schermo: i tasti Home e Recents "
+                        + "(app aperte) smettono di far uscire dall'app. Per uscire dovrai "
+                        + "disattivarla da NexiCarte con password/biometria (o con la gesture "
+                        + "di sistema + PIN del telefono). Attivala?")
+                .setPositiveButton("Attiva", (d, w) -> {
+                    try {
+                        startLockTask();
+                        toast("Modalità blindata attiva: Home e Recents bloccati");
+                    } catch (Exception e) {
+                        toast("Fissaggio schermo non disponibile su questo telefono");
+                    }
+                    showList();
+                })
+                .setNegativeButton("Annulla", null)
+                .show();
+    }
+
+    // ---------- paga online sicuro ----------
+    private void copySensitive(String label, String value) {
+        ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+        if (cm == null) return;
+        ClipData clip = ClipData.newPlainText("nexicarte", value);
+        if (Build.VERSION.SDK_INT >= 33) {
+            android.os.PersistableBundle extras = new android.os.PersistableBundle();
+            extras.putBoolean("android.content.extra.IS_SENSITIVE", true);
+            clip.getDescription().setExtras(extras);
+        }
+        cm.setPrimaryClip(clip);
+        handler.removeCallbacks(clearClipboard);
+        handler.postDelayed(clearClipboard, 20_000);
+        toast(label + " copiato: incollalo nel sito del negozio. "
+                + "La clipboard si svuota tra 20 secondi.");
+    }
+
+    private void clearSensitiveClipboard() {
+        try {
+            ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+            if (cm != null && cm.hasPrimaryClip()
+                    && "nexicarte".equals(String.valueOf(
+                            cm.getPrimaryClipDescription().getLabel()))) {
+                if (Build.VERSION.SDK_INT >= 28) cm.clearPrimaryClip();
+                else cm.setPrimaryClip(ClipData.newPlainText("", ""));
+            }
+        } catch (Exception ignored) {}
+    }
+
+    private void showPayOnline(JSONObject c, int index) {
+        onListScreen = false;
+        LinearLayout root = column(20);
+        root.addView(text("Paga online in sicurezza", 24, TEXT, true));
+        root.addView(text("1) Apri il sito/app del negozio e vai al pagamento con carta.\n"
+                + "2) Copia qui numero, scadenza e intestatario e incollali nei campi.\n"
+                + "3) Il CVV (3 cifre sul retro) leggilo dalla carta vera e scrivilo solo "
+                + "nel sito del negozio: NexiCarte non lo chiede e non lo salva mai.\n"
+                + "4) Controlla importo e nome del negozio, poi conferma. Se la banca chiede "
+                + "conferma in app/SMS, falla solo se hai iniziato tu il pagamento.\n"
+                + "I dati qui sotto si nascondono tra 10 secondi; appena esci da NexiCarte "
+                + "tutto si blocca e la clipboard si svuota.",
+                14, MUTED, false));
+        String number = c.optString("number").replaceAll("[^0-9]", "");
+        root.addView(label("Numero carta"));
+        root.addView(text(groupNumber(c.optString("number")), 20, TEXT, true));
+        Button cpNum = button("Copia numero", true);
+        cpNum.setOnClickListener(v -> copySensitive("Numero", number));
+        root.addView(cpNum);
+        if (!c.optString("expiry").isEmpty()) {
+            root.addView(label("Scadenza"));
+            root.addView(text(c.optString("expiry"), 18, TEXT, true));
+            Button cpExp = button("Copia scadenza", false);
+            cpExp.setOnClickListener(v -> copySensitive("Scadenza", c.optString("expiry")));
+            root.addView(cpExp);
+        }
+        if (!c.optString("holder").isEmpty()) {
+            root.addView(label("Intestatario"));
+            root.addView(text(c.optString("holder"), 18, TEXT, true));
+            Button cpHold = button("Copia intestatario", false);
+            cpHold.setOnClickListener(v -> copySensitive("Intestatario", c.optString("holder")));
+            root.addView(cpHold);
+        }
+        Button qr = button("Mostra QR dati pagamento (solo per te)", false);
+        qr.setOnClickListener(v -> {
+            String payload = "NEXICARTE-PAY\n" + number + "\n" + c.optString("expiry")
+                    + "\n" + c.optString("holder");
+            try {
+                Bitmap bmp = renderBarcode(payload, BarcodeFormat.QR_CODE);
+                ImageView iv = new ImageView(this);
+                iv.setImageBitmap(bmp);
+                iv.setAdjustViewBounds(true);
+                root.addView(iv);
+                root.addView(text("QR con numero e scadenza: mostralo solo a te stesso, "
+                        + "mai a sconosciuti o siti.", 13, 0xFFB45309, false));
+                qr.setEnabled(false);
+            } catch (Exception e) { toast("QR non generabile"); }
+        });
+        root.addView(qr);
+        Button back = button("‹ Torna alla carta", false);
+        back.setOnClickListener(v -> showDetail(index));
+        root.addView(back);
+        setContentView(scroll(root));
+        handler.postDelayed(() -> { if (cards != null && !onListScreen) showDetail(index); },
+                REVEAL_MS);
+    }
+
+    // ---------- NFC: lettura tag e scrittura codice su tag ----------
+    private void stopNfcReader() {
+        if (!nfcReaderActive) return;
+        nfcReaderActive = false;
+        try {
+            NfcAdapter a = NfcAdapter.getDefaultAdapter(this);
+            if (a != null) a.disableReaderMode(this);
+        } catch (Exception ignored) {}
+    }
+
+    private void showNfc() {
+        onListScreen = false;
+        LinearLayout root = column(20);
+        root.addView(text("NFC", 24, TEXT, true));
+        boolean writing = nfcWriteValue != null;
+        root.addView(text(writing
+                ? "Avvicina un tag NFC scrivibile al retro del telefono: ci scrivo il codice "
+                        + "della carta come testo NDEF."
+                : "Avvicina un tag o una carta NFC al retro del telefono: leggo UID, "
+                        + "tecnologie e contenuto NDEF. Nota onesta: leggere una carta "
+                        + "bancaria non la clona e non permette di pagare contactless: per "
+                        + "pagare NFC serve il wallet della banca (tokenizzazione e "
+                        + "certificazione), NexiCarte non può farlo.",
+                14, MUTED, false));
+        nfcStatus = text("", 15, TEXT, false);
+        nfcStatus.setPadding(0, dp(14), 0, 0);
+        root.addView(nfcStatus);
+        NfcAdapter adapter = null;
+        try { adapter = NfcAdapter.getDefaultAdapter(this); } catch (Exception ignored) {}
+        if (adapter == null) {
+            nfcStatus.setText("Questo telefono non ha NFC (o non è disponibile).");
+        } else if (!adapter.isEnabled()) {
+            nfcStatus.setText("NFC spento: attivalo nelle impostazioni del telefono.");
+            Button open = button("Apri impostazioni NFC", false);
+            open.setOnClickListener(v -> {
+                externalFlow = true;
+                try { startActivity(new Intent(Settings.ACTION_NFC_SETTINGS)); }
+                catch (Exception e) {
+                    startActivity(new Intent(Settings.ACTION_WIRELESS_SETTINGS));
+                }
+            });
+            root.addView(open);
+        } else {
+            nfcStatus.setText("In attesa del tag…");
+            startNfcReader(adapter);
+        }
+        Button saveTag = button("Salva tag letto come carta", false);
+        saveTag.setOnClickListener(v -> {
+            if (cards == null) return;
+            String value = !lastNfcText.isEmpty() ? lastNfcText : lastNfcUid;
+            if (value.isEmpty()) { toast("Prima avvicina un tag"); return; }
+            try {
+                JSONObject c = new JSONObject();
+                c.put("id", UUID.randomUUID().toString());
+                c.put("created", System.currentTimeMillis());
+                c.put("type", "other");
+                c.put("title", "Tag NFC");
+                c.put("holder", "");
+                c.put("number", lastNfcUid);
+                c.put("expiry", "");
+                c.put("notes", "Letto via NFC. UID: " + lastNfcUid);
+                c.put("barcodeValue", value);
+                c.put("barcodeFormat", "QR_CODE");
+                c.put("frontPhoto", "");
+                c.put("backPhoto", "");
+                c.put("color", String.format("#%06X", PALETTE[1] & 0xFFFFFF));
+                cards.put(c);
+                final int idx = cards.length() - 1;
+                stopNfcReader();
+                save(() -> { toast("Tag salvato come carta"); showDetail(idx); });
+            } catch (Exception e) { toast("Salvataggio fallito"); }
+        });
+        if (!writing) root.addView(saveTag);
+        Button back = button("‹ Indietro", false);
+        back.setOnClickListener(v -> { stopNfcReader(); nfcWriteValue = null; showList(); });
+        root.addView(back);
+        setContentView(scroll(root));
+    }
+
+    private void startNfcReader(NfcAdapter adapter) {
+        nfcReaderActive = true;
+        int flags = NfcAdapter.FLAG_READER_NFC_A | NfcAdapter.FLAG_READER_NFC_B
+                | NfcAdapter.FLAG_READER_NFC_F | NfcAdapter.FLAG_READER_NFC_V
+                | NfcAdapter.FLAG_READER_SKIP_NDEF_CHECK;
+        adapter.enableReaderMode(this, tag -> {
+            String uid = bytesToHex(tag.getId());
+            StringBuilder techs = new StringBuilder();
+            for (String t : tag.getTechList()) {
+                if (techs.length() > 0) techs.append(", ");
+                techs.append(t.substring(t.lastIndexOf('.') + 1));
+            }
+            String ndefText = readNdefText(tag);
+            String writeResult = null;
+            if (nfcWriteValue != null) writeResult = writeNdefText(tag, nfcWriteValue);
+            final String fUid = uid, fTechs = techs.toString(),
+                    fText = ndefText, fWrite = writeResult;
+            runOnUiThread(() -> {
+                lastNfcUid = fUid;
+                lastNfcText = fText;
+                if (nfcStatus != null) {
+                    nfcStatus.setText("Tag letto!\nUID: " + fUid
+                            + "\nTecnologie: " + fTechs
+                            + (fText.isEmpty() ? "\nNDEF: nessun testo"
+                                    : "\nNDEF: " + fText)
+                            + (fWrite != null ? "\nScrittura: " + fWrite : ""));
+                }
+                if (fWrite != null && fWrite.startsWith("ok")) {
+                    nfcWriteValue = null;
+                    toast("Codice scritto sul tag NFC");
+                }
+            });
+        }, flags, null);
+    }
+
+    private String readNdefText(Tag tag) {
+        try {
+            Ndef ndef = Ndef.get(tag);
+            if (ndef == null) return "";
+            ndef.connect();
+            NdefMessage msg = ndef.getNdefMessage();
+            ndef.close();
+            if (msg == null) return "";
+            StringBuilder sb = new StringBuilder();
+            for (NdefRecord r : msg.getRecords()) {
+                String txt = ndefRecordText(r);
+                if (!txt.isEmpty()) {
+                    if (sb.length() > 0) sb.append(" · ");
+                    sb.append(txt);
+                }
+            }
+            return sb.toString();
+        } catch (Exception e) { return ""; }
+    }
+
+    private String ndefRecordText(NdefRecord r) {
+        try {
+            byte[] payload = r.getPayload();
+            if (r.getTnf() == NdefRecord.TNF_WELL_KNOWN
+                    && java.util.Arrays.equals(r.getType(), NdefRecord.RTD_TEXT)) {
+                int langLen = payload[0] & 0x3F;
+                return new String(payload, 1 + langLen,
+                        payload.length - 1 - langLen, StandardCharsets.UTF_8);
+            }
+            if (r.getTnf() == NdefRecord.TNF_WELL_KNOWN
+                    && java.util.Arrays.equals(r.getType(), NdefRecord.RTD_URI)) {
+                return new String(payload, 1, payload.length - 1, StandardCharsets.UTF_8);
+            }
+            return "";
+        } catch (Exception e) { return ""; }
+    }
+
+    private String writeNdefText(Tag tag, String value) {
+        NdefMessage msg = new NdefMessage(
+                new NdefRecord[]{NdefRecord.createTextRecord("it", value)});
+        try {
+            Ndef ndef = Ndef.get(tag);
+            if (ndef != null) {
+                ndef.connect();
+                if (!ndef.isWritable()) { ndef.close(); return "tag non scrivibile"; }
+                if (ndef.getMaxSize() < msg.getByteArrayLength()) {
+                    ndef.close(); return "tag troppo piccolo";
+                }
+                ndef.writeNdefMessage(msg);
+                ndef.close();
+                return "ok, codice scritto";
+            }
+            NdefFormatable fmt = NdefFormatable.get(tag);
+            if (fmt != null) {
+                fmt.connect();
+                fmt.format(msg);
+                fmt.close();
+                return "ok, tag formattato e codice scritto";
+            }
+            return "tag non compatibile NDEF";
+        } catch (Exception e) {
+            return "scrittura fallita (" + e.getClass().getSimpleName() + ")";
+        }
+    }
+
+    private String bytesToHex(byte[] bytes) {
+        if (bytes == null) return "";
+        StringBuilder sb = new StringBuilder();
+        for (byte b : bytes) sb.append(String.format("%02X", b));
+        return sb.toString();
     }
 
     // ---------- codice a tutto schermo ----------
