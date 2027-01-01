@@ -911,11 +911,14 @@ public class MainActivity extends Activity {
             root.addView(show);
         }
         if (isPayableType(c.optString("type")) && !c.optString("number").isEmpty()) {
-            Button pay = button("💳 Paga online in sicurezza", true);
+            Button paga = button("📶 Paga (Wallet NFC)", true);
+            paga.setOnClickListener(v -> openWalletTapToPay());
+            root.addView(paga);
+            Button pay = button("💳 Paga online in sicurezza", false);
             pay.setOnClickListener(v -> reauth("Paga online",
                     () -> showPayOnline(c, index)));
             root.addView(pay);
-            Button wallet = button("👛 Aggiungi a Google Wallet / apri Wallet", false);
+            Button wallet = button("👛 Aggiungi carta a Google Wallet (guida banca)", false);
             wallet.setOnClickListener(v -> showWalletGuide());
             root.addView(wallet);
         }
@@ -1079,6 +1082,34 @@ public class MainActivity extends Activity {
     /** Google Wallet: NexiCarte non invia nessun dato carta. Solo la banca
      *  emittente può fare push provisioning (token certificato) verso
      *  Google Wallet; qui apriamo Wallet e spieghiamo i passi in banca. */
+    /** Clic Paga = subito Google Wallet tap-to-pay. Catena intent:
+     *  1) app Google Wallet (schermata pagamenti NFC)
+     *  2) impostazioni app di pagamento predefinita NFC
+     *  3) impostazioni NFC  4) wallet.google. Nessun dato carta inviato:
+     *  il token di pagamento lo emette solo la banca in Google Wallet. */
+    private void openWalletTapToPay() {
+        externalFlow = true;
+        Intent wallet = getPackageManager().getLaunchIntentForPackage(
+                "com.google.android.apps.walletnfcrel");
+        Intent[] chain = {
+            wallet,
+            new Intent(Settings.ACTION_NFC_PAYMENT_SETTINGS),
+            new Intent(Settings.ACTION_NFC_SETTINGS),
+            new Intent(Intent.ACTION_VIEW, Uri.parse("https://wallet.google/"))
+        };
+        for (Intent i : chain) {
+            if (i == null) continue;
+            try {
+                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(i);
+                toast("Google Wallet: avvicina il telefono al POS per pagare");
+                return;
+            } catch (Exception ignored) {}
+        }
+        externalFlow = false;
+        toast("Google Wallet non disponibile su questo telefono");
+    }
+
     private void showWalletGuide() {
         new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
                 .setTitle("Pagare NFC con Google Wallet")
