@@ -159,6 +159,56 @@ header.top .logo{animation:logo-float 4.5s ease-in-out infinite}
 dialog[open]{animation:dialog-pop .28s cubic-bezier(.2,.9,.25,1.15) both}
 @keyframes dialog-pop{from{opacity:0;transform:translateY(18px) scale(.97)}to{opacity:1;transform:none}}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important;scroll-behavior:auto!important}}
+
+/* ===== HyperOS 4 tema scuro vero (foto Calcolatrice Mattia + token miuix
+   APK Calcolatrice 17.3.9/Impostazioni Note 17): fondo nero,
+   surface #242424, container #2C2C2C, primary_dark #4788FF,
+   on_surface #F2FFFFFF, radius 24/36, MiSans. ===== */
+body{background:#000;color:rgba(255,255,255,.95)}
+body::before,body::after{display:none}
+.glass{background:#242424;border:none;box-shadow:none;backdrop-filter:none;-webkit-backdrop-filter:none}
+header.top{background:#000;padding:8px 4px}
+header.top h1{font-size:1.2rem;text-align:center}
+button,.btn{background:#2c2c2c;color:#fff;border:none;box-shadow:none}
+button.primary,.btn.primary{background:#4788ff;color:#fff}
+button.danger{background:#2c2c2c;color:#fa4238}
+input[type=text],input[type=password],input[type=tel],select,textarea{background:#242424;color:#fff;border:none;border-radius:20px}
+input::placeholder{color:rgba(255,255,255,.45)}
+.muted,footer,.lock-state{color:rgba(255,255,255,.6)}
+.notice.warn,.notice.danger,.notice.info,.notice.ok{background:#242424;border:none;color:rgba(255,255,255,.85)}
+.notice.warn strong,.notice.danger strong{color:#ff9f0a}
+.meter{background:#2c2c2c}
+dialog{background:#242424;color:#fff;border:none;border-radius:36px}
+dialog::backdrop{background:rgba(0,0,0,.7)}
+.card{background:#242424;color:#fff;border-radius:24px;box-shadow:none}
+.card .band{height:auto;background:#242424!important;padding:16px 18px 0}
+.card .band::after,.card .band::before{display:none}
+.card .band .kind{color:#4788ff}
+.card .body{background:#242424}
+.card .meta{color:rgba(255,255,255,.6)}
+.section-head{background:#242424!important;border-radius:24px;box-shadow:none;padding:18px 20px}
+.section-head::after{display:none}
+.section-head p{color:rgba(255,255,255,.6)}
+.barcode-box{border:none}
+.photos img,.photo-preview{border:none;border-radius:20px}
+.kv dt{color:rgba(255,255,255,.6)}
+/* Segmented pillola Documenti/Pagamenti come Calcolatrice/Convertitore */
+.segmented{position:relative;display:flex;background:#242424;border-radius:999px;padding:4px;margin:14px 0 18px}
+.segmented .seg-ind{position:absolute;top:4px;bottom:4px;left:4px;width:calc(50% - 4px);
+  background:#3d3d3d;border-radius:999px;transition:transform .32s cubic-bezier(.2,.8,.2,1)}
+.segmented[data-sel="payments"] .seg-ind{transform:translateX(100%)}
+.segmented button{flex:1;position:relative;z-index:1;background:transparent;color:rgba(255,255,255,.6);
+  padding:11px 8px;font-size:1rem;box-shadow:none}
+.segmented button[aria-pressed="true"]{color:#fff}
+.chip{background:#242424;color:rgba(255,255,255,.75)}
+.chip[aria-pressed="true"]{background:#242424;color:#4788ff;box-shadow:none}
+.chip[aria-pressed="true"]::after{content:" \2713"}
+/* Pulsante indietro/chiudi rotondo grigio scuro, freccia bianca */
+.dlg-head{align-items:center}
+.dlg-head h2{text-align:center}
+.dlg-head button[data-close]{flex:0 0 auto;width:44px;height:44px;border-radius:50%;
+  background:#2c2c2c;color:#fff;font-size:1.35rem;line-height:1;padding:0}
+.swatch[aria-pressed="true"]{outline:3px solid #4788ff}
 </style>
 </head>
 <body>
@@ -244,6 +294,11 @@ dialog[open]{animation:dialog-pop .28s cubic-bezier(.2,.9,.25,1.15) both}
 
   <!-- ============ VISTA APP ============ -->
   <main id="appView" hidden>
+    <nav class="segmented" id="segmented" data-sel="documents" aria-label="Sezione">
+      <span class="seg-ind" aria-hidden="true"></span>
+      <button type="button" data-seg="documents" aria-pressed="true">Documenti</button>
+      <button type="button" data-seg="payments" aria-pressed="false">Pagamenti</button>
+    </nav>
     <div class="toolbar">
       <input type="text" class="search" id="searchInput" placeholder="Cerca per titolo, intestatario o ultime cifre…"
              aria-label="Cerca carte" autocomplete="off">
@@ -327,7 +382,7 @@ dialog[open]{animation:dialog-pop .28s cubic-bezier(.2,.9,.25,1.15) both}
   <div class="dlg">
     <div class="dlg-head">
       <h2 id="detailTitle"></h2>
-      <button type="button" class="ghost" data-close aria-label="Chiudi">✕</button>
+      <button type="button" class="ghost" data-close aria-label="Indietro">‹</button>
     </div>
     <p class="muted small" id="detailKind"></p>
     <dl class="kv">
@@ -389,7 +444,7 @@ dialog[open]{animation:dialog-pop .28s cubic-bezier(.2,.9,.25,1.15) both}
   <div class="dlg">
     <div class="dlg-head">
       <h2 id="formTitle">Aggiungi carta</h2>
-      <button type="button" class="ghost" data-close aria-label="Chiudi">✕</button>
+      <button type="button" class="ghost" data-close aria-label="Indietro">‹</button>
     </div>
     <form id="cardForm" autocomplete="off">
       <div class="notice info">
@@ -517,7 +572,7 @@ dialog[open]{animation:dialog-pop .28s cubic-bezier(.2,.9,.25,1.15) both}
   <div class="dlg">
     <div class="dlg-head">
       <h2 id="scanTitle">Scansiona il codice</h2>
-      <button type="button" class="ghost" data-close aria-label="Chiudi">✕</button>
+      <button type="button" class="ghost" data-close aria-label="Indietro">‹</button>
     </div>
     <video class="scan" id="scanVideo" playsinline muted></video>
     <p class="muted small" id="scanStatus">Inquadra il codice a barre o il QR della carta.</p>
@@ -1577,11 +1632,25 @@ function init() {
 
   $("lockBtn").addEventListener("click", lock);
   $("searchInput").addEventListener("input", renderList);
+  const seg = document.getElementById("segmented");
+  function syncSegmented() {
+    if (!seg) return;
+    const pay = ["payments","credit","debit","gift","other"].includes(filter);
+    seg.dataset.sel = pay ? "payments" : "documents";
+    seg.querySelectorAll("[data-seg]").forEach((b) =>
+      b.setAttribute("aria-pressed", String((b.dataset.seg === "payments") === pay)));
+  }
+  if (seg) seg.querySelectorAll("[data-seg]").forEach((b) =>
+    b.addEventListener("click", () => {
+      const el = document.querySelector('[data-filter="' + b.dataset.seg + '"]');
+      if (el) el.click();
+    }));
   document.querySelectorAll("[data-filter]").forEach((el) =>
     el.addEventListener("click", () => {
       filter = el.getAttribute("data-filter");
       document.querySelectorAll("[data-filter]").forEach((b) =>
         b.setAttribute("aria-pressed", String(b === el)));
+      syncSegmented();
       renderList();
     }));
 
