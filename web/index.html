@@ -209,6 +209,12 @@ dialog::backdrop{background:rgba(0,0,0,.7)}
 .dlg-head button[data-close]{flex:0 0 auto;width:44px;height:44px;border-radius:50%;
   background:#2c2c2c;color:#fff;font-size:1.35rem;line-height:1;padding:0}
 .swatch[aria-pressed="true"]{outline:3px solid #4788ff}
+.exp-chart{display:flex;align-items:flex-end;gap:10px;margin-top:14px}
+.exp-col{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:flex-end;gap:4px}
+.exp-bar{width:26px;border-radius:8px;background:#3d3d3d}
+.exp-bar.cur{background:#4788ff}
+.exp-val{font-size:10px;color:var(--muted,#999)}
+.exp-lab{font-size:11px;color:var(--muted,#999);text-transform:capitalize}
 </style>
 </head>
 <body>
@@ -326,6 +332,31 @@ dialog::backdrop{background:rgba(0,0,0,.7)}
       <p class="muted">Aggiungi la carta sanitaria o una carta di pagamento: resterà cifrata
       su questo dispositivo.</p>
       <button type="button" class="primary" id="addBtnEmpty">＋ Aggiungi la prima carta</button>
+    </section>
+
+    <section class="panel glass" style="margin-top:18px" id="expensesPanel">
+      <h2>🧾 Spese e statistiche</h2>
+      <p class="muted small">Google Wallet <strong>non comunica l'importo</strong> a NexiCarte
+      via API. Nell'app Android, con il tuo permesso esplicito, NexiCarte legge in locale le
+      notifiche di pagamento di banca/Google Wallet e te le fa confermare; qui sul web registra
+      l'importo a mano in 5 secondi. Le spese stanno <strong>solo nel vault cifrato</strong>:
+      nessun server.</p>
+      <form id="expenseForm" autocomplete="off">
+        <div class="row">
+          <input type="text" id="expAmount" inputmode="decimal" placeholder="Importo € (es. 12,34)"
+                 aria-label="Importo spesa" style="flex:1;min-width:130px">
+          <input type="text" id="expMerchant" placeholder="Negozio / descrizione"
+                 aria-label="Negozio" style="flex:2;min-width:160px">
+        </div>
+        <div class="row">
+          <select id="expCategory" aria-label="Categoria"></select>
+          <select id="expCard" aria-label="Carta associata"></select>
+          <button type="submit" class="primary" id="expAddBtn">＋ Registra spesa</button>
+        </div>
+        <p class="error" id="expError" role="alert"></p>
+      </form>
+      <div id="expStats"></div>
+      <div id="expList"></div>
     </section>
 
     <section class="panel glass" style="margin-top:18px">
@@ -603,6 +634,8 @@ const dec = new TextDecoder();
 let vaultMeta = null;   // {salt:Uint8Array, iter:number} dell'archivio sbloccato
 let vaultKey = null;    // CryptoKey AES-GCM, solo in memoria
 let cards = [];         // carte decifrate, solo in memoria
+let expenses = [];      // spese decifrate dal vault, solo in memoria
+const EXP_CATEGORIES = ["Alimentari","Ristoranti","Trasporti","Casa","Salute","Shopping","Svago","Bollette","Altro"];
 let filter = "all";
 let detailId = null;
 let editingId = null;
@@ -664,7 +697,7 @@ async function deriveKey(password, salt, iter) {
 }
 async function encryptVault(key, salt, iter, cardsArr) {
   const iv = crypto.getRandomValues(new Uint8Array(12));
-  const plaintext = enc.encode(JSON.stringify({ cards: cardsArr }));
+  const plaintext = enc.encode(JSON.stringify({ cards: cardsArr, expenses: expenses }));
   const ct = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv: iv }, key, plaintext));
   return {
     app: "NexiCarte", v: 1, kdf: "PBKDF2-SHA256", iter: iter,
@@ -678,7 +711,21 @@ async function decryptVault(password, vault) {
     { name: "AES-GCM", iv: b64decode(vault.iv) }, key, b64decode(vault.ct));
   const data = JSON.parse(dec.decode(pt));
   if (!data || !Array.isArray(data.cards)) throw new Error("formato");
-  return { key: key, salt: salt, iter: vault.iter, cards: data.cards.map(normalizeCard) };
+  return { key: key, salt: salt, iter: vault.iter, cards: data.cards.map(normalizeCard),
+    expenses: Array.isArray(data.expenses) ? data.expenses.map(normalizeExpense) : [] };
+}
+function normalizeExpense(e) {
+  e = e || {};
+  const str = (v, max) => (typeof v === "string" ? v.slice(0, max) : "");
+  return {
+    id: str(e.id, 64) || newId(),
+    amountCents: Number.isFinite(e.amountCents) ? Math.max(0, Math.round(e.amountCents)) : 0,
+    merchant: str(e.merchant, 80),
+    category: EXP_CATEGORIES.includes(e.category) ? e.category : "Altro",
+    cardId: str(e.cardId, 64),
+    ts: typeof e.ts === "number" ? e.ts : Date.now(),
+    source: str(e.source, 40) || "Manuale"
+  };
 }
 function normalizeCard(c) {
   c = c || {};
@@ -729,13 +776,15 @@ async function decryptWithKey(key, vault) {
     { name: "AES-GCM", iv: b64decode(vault.iv) }, key, b64decode(vault.ct));
   const data = JSON.parse(dec.decode(pt));
   if (!data || !Array.isArray(data.cards)) throw new Error("formato");
-  return data.cards.map(normalizeCard);
+  return { cards: data.cards.map(normalizeCard),
+    expenses: Array.isArray(data.expenses) ? data.expenses.map(normalizeExpense) : [] };
 }
 async function persist() {
   if (saving) throw new Error("salvataggio già in corso");
   saving = true;
   try {
     const expected = cards.length;
+    const expectedExp = expenses.length;
     const vault = await encryptVault(vaultKey, vaultMeta.salt, ITER, cards);
     localStorage.setItem(LS_KEY, JSON.stringify(vault));
     vaultMeta.iter = ITER;
@@ -744,8 +793,10 @@ async function persist() {
     const reread = readStoredVault();
     if (!reread) throw new Error("vault non rileggibile");
     const verified = await decryptWithKey(vaultKey, reread);
-    if (verified.length !== expected) throw new Error("verifica salvataggio fallita");
-    cards = verified;
+    if (verified.cards.length !== expected || verified.expenses.length !== expectedExp)
+      throw new Error("verifica salvataggio fallita");
+    cards = verified.cards;
+    expenses = verified.expenses;
   } finally {
     saving = false;
     if (pendingLock) { pendingLock = false; lock(); }
@@ -809,6 +860,7 @@ function showApp() {
   $("lockBtn").hidden = false;
   $("lockState").hidden = false;
   renderList();
+  renderExpenses();
   touchActivity();
 }
 function lock() {
@@ -822,6 +874,7 @@ function lock() {
   vaultKey = null;
   vaultMeta = null;
   cards = [];
+  expenses = [];
   detailId = null;
   editingId = null;
   formFront = ""; formBack = "";
@@ -1576,6 +1629,124 @@ async function useOcrData() {
   $("fTitle").focus();
 }
 
+
+/* ---------- spese: inserimento rapido + statistiche (vault cifrato) ----------
+   Google Wallet non fornisce l'importo via API: su Android il rilevamento
+   avviene dalle notifiche banca/Wallet con permesso esplicito, qui sul web
+   l'importo si registra a mano. Tutto resta nel vault cifrato locale. */
+function eur(cents) {
+  return "€ " + (cents / 100).toLocaleString("it-IT",
+    { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+function amountToCents(raw) {
+  let s = String(raw || "").replace(/[^0-9.,]/g, "");
+  if (!s) return -1;
+  if (s.includes(",") && s.includes(".")) {
+    if (s.lastIndexOf(",") > s.lastIndexOf(".")) s = s.replace(/\./g, "").replace(",", ".");
+    else s = s.replace(/,/g, "");
+  } else if (s.includes(",")) {
+    const p = s.split(",");
+    s = (p.length === 2 && p[1].length === 2) ? p[0] + "." + p[1] : s.replace(/,/g, "");
+  } else if (s.includes(".")) {
+    const p = s.split(".");
+    if (!(p.length === 2 && p[1].length === 2)) s = s.replace(/\./g, "");
+  }
+  const v = parseFloat(s);
+  return (v > 0 && v <= 100000) ? Math.round(v * 100) : -1;
+}
+function categoryFor(text) {
+  const t = String(text || "").toLowerCase();
+  const has = (...ns) => ns.some((n) => t.includes(n));
+  if (has("esselunga","conad","coop","lidl","eurospin","carrefour","supermercato","aldi")) return "Alimentari";
+  if (has("ristorante","pizzeria","bar ","caffe","mcdonald","sushi","trattoria")) return "Ristoranti";
+  if (has("trenitalia","italo","benzina","eni ","q8","autostrada","telepass","taxi","uber")) return "Trasporti";
+  if (has("farmacia","medico","dentista","ospedale")) return "Salute";
+  if (has("enel","a2a","vodafone","tim ","windtre","iliad","fastweb","bolletta")) return "Bollette";
+  if (has("ikea","leroy","brico","arredo")) return "Casa";
+  if (has("cinema","netflix","spotify","steam","playstation","concerto")) return "Svago";
+  if (has("amazon","ebay","zalando","mediaworld","unieuro","zara","decathlon","shop")) return "Shopping";
+  return "Altro";
+}
+function cardTitleForId(id) {
+  const c = cards.find((x) => x.id === id);
+  if (!c) return "Carta non associata";
+  const num = String(c.number || "").replace(/[^0-9]/g, "");
+  return (c.title || "Carta") + (num.length >= 4 ? " ••" + num.slice(-4) : "");
+}
+function renderExpenses() {
+  const catSel = $("expCategory"), cardSel = $("expCard");
+  if (!catSel || !cardSel) return;
+  if (!catSel.options.length) {
+    EXP_CATEGORIES.forEach((c) => {
+      const o = document.createElement("option"); o.value = c; o.textContent = c;
+      catSel.appendChild(o);
+    });
+  }
+  const prevCard = cardSel.value;
+  cardSel.innerHTML = "";
+  const none = document.createElement("option");
+  none.value = ""; none.textContent = "Nessuna / contanti";
+  cardSel.appendChild(none);
+  cards.filter((c) => PAYABLE_TYPES.includes(c.type)).forEach((c) => {
+    const o = document.createElement("option");
+    o.value = c.id; o.textContent = cardTitleForId(c.id);
+    cardSel.appendChild(o);
+  });
+  if ([...cardSel.options].some((o) => o.value === prevCard)) cardSel.value = prevCard;
+
+  const now = new Date();
+  const month = now.getMonth(), year = now.getFullYear();
+  let monthTotal = 0, allTotal = 0, monthCount = 0;
+  const byCat = {}, byCard = {}, last6 = [0,0,0,0,0,0], labels = [];
+  for (let k = 0; k < 6; k++) {
+    const d = new Date(year, month + k - 5, 1);
+    labels.push(d.toLocaleDateString("it-IT", { month: "short" }));
+  }
+  expenses.forEach((e) => {
+    allTotal += e.amountCents;
+    const d = new Date(e.ts);
+    const diff = (year - d.getFullYear()) * 12 + (month - d.getMonth());
+    if (diff >= 0 && diff < 6) last6[5 - diff] += e.amountCents;
+    if (diff === 0) {
+      monthTotal += e.amountCents; monthCount++;
+      byCat[e.category] = (byCat[e.category] || 0) + e.amountCents;
+      const ct = cardTitleForId(e.cardId);
+      byCard[ct] = (byCard[ct] || 0) + e.amountCents;
+    }
+  });
+  const max = Math.max(1, ...last6);
+  const chart = '<div class="exp-chart" aria-label="Grafico spese ultimi 6 mesi">' +
+    last6.map((v, i) =>
+      '<div class="exp-col"><span class="exp-val">' + (v ? esc(eur(v)) : "") + "</span>" +
+      '<div class="exp-bar' + (i === 5 ? " cur" : "") + '" style="height:' +
+      (v ? Math.max(10, Math.round(90 * v / max)) : 4) + 'px"></div>' +
+      '<span class="exp-lab">' + esc(labels[i]) + "</span></div>").join("") + "</div>";
+  const rows = (obj) => Object.entries(obj).sort((a, b) => b[1] - a[1])
+    .map(([k, v]) => "<p>" + esc(k) + " · <strong>" + esc(eur(v)) + "</strong></p>").join("");
+  $("expStats").innerHTML =
+    "<h3>Questo mese: " + esc(eur(monthTotal)) + "</h3>" +
+    '<p class="muted small">' + monthCount + (monthCount === 1 ? " spesa" : " spese") +
+    " · media " + esc(eur(Math.round(monthTotal / Math.max(1, now.getDate())))) +
+    "/giorno · totale storico " + esc(eur(allTotal)) + "</p>" + chart +
+    (Object.keys(byCat).length ? "<h4>Per categoria (mese)</h4>" + rows(byCat) : "") +
+    (Object.keys(byCard).length ? "<h4>Per carta (mese)</h4>" + rows(byCard) : "");
+  const sorted = [...expenses].sort((a, b) => b.ts - a.ts).slice(0, 30);
+  $("expList").innerHTML = "<h4>Ultime spese</h4>" + (sorted.length ? sorted.map((e) =>
+    '<div class="row" style="justify-content:space-between;align-items:center">' +
+    "<span><strong>" + esc(eur(e.amountCents)) + "</strong> · " +
+    esc(e.merchant || e.category) + '<br><span class="muted small">' +
+    esc(e.category) + " · " + esc(cardTitleForId(e.cardId)) + " · " +
+    esc(new Date(e.ts).toLocaleString("it-IT")) + " · " + esc(e.source) + "</span></span>" +
+    '<button type="button" class="danger" data-del-exp="' + esc(e.id) + '">Elimina</button></div>'
+  ).join("") : '<p class="muted small">Nessuna spesa registrata.</p>');
+  $("expList").querySelectorAll("[data-del-exp]").forEach((btn) =>
+    btn.addEventListener("click", async () => {
+      expenses = expenses.filter((x) => x.id !== btn.getAttribute("data-del-exp"));
+      try { await persist(); } catch (e) { /* vault invariato */ }
+      renderExpenses();
+    }));
+}
+
 /* ---------- export / import / cambio password ---------- */
 function exportVault() {
   const raw = localStorage.getItem(LS_KEY);
@@ -1645,6 +1816,7 @@ function init() {
       vaultKey = await deriveKey(pw, salt, ITER);
       vaultMeta = { salt: salt, iter: ITER };
       cards = [];
+      expenses = [];
       await persist();
       $("newPw").value = ""; $("newPw2").value = "";
       showApp();
@@ -1666,6 +1838,7 @@ function init() {
       vaultKey = opened.key;
       vaultMeta = { salt: opened.salt, iter: opened.iter };
       cards = opened.cards;
+      expenses = opened.expenses || [];
       $("unlockPw").value = "";
       if (opened.iter !== ITER) {
         vaultKey = await deriveKey(pw, opened.salt, ITER);
@@ -1708,6 +1881,29 @@ function init() {
       syncSegmented();
       renderList();
     }));
+
+  $("expenseForm").addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    const cents = amountToCents($("expAmount").value);
+    $("expError").textContent = "";
+    if (cents <= 0) { $("expError").textContent = "Importo non valido (es. 12,34)."; return; }
+    const merchant = $("expMerchant").value.trim();
+    expenses = expenses.concat(normalizeExpense({
+      id: newId(), amountCents: cents, merchant: merchant,
+      category: $("expCategory").value || categoryFor(merchant),
+      cardId: $("expCard").value, ts: Date.now(), source: "Manuale"
+    }));
+    try {
+      await persist();
+      $("expAmount").value = ""; $("expMerchant").value = "";
+      renderExpenses();
+    } catch (e) {
+      $("expError").textContent = "Salvataggio spesa non riuscito.";
+    }
+  });
+  $("expMerchant").addEventListener("input", () => {
+    $("expCategory").value = categoryFor($("expMerchant").value);
+  });
 
   const add = () => openForm(null);
   $("addBtn").addEventListener("click", add);
