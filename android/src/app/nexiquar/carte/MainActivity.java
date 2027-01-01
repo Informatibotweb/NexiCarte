@@ -915,6 +915,9 @@ public class MainActivity extends Activity {
             pay.setOnClickListener(v -> reauth("Paga online",
                     () -> showPayOnline(c, index)));
             root.addView(pay);
+            Button wallet = button("👛 Aggiungi a Google Wallet / apri Wallet", false);
+            wallet.setOnClickListener(v -> showWalletGuide());
+            root.addView(wallet);
         }
         if (!barcodeValueOf(c).isEmpty()) {
             Button nfcWrite = button("📶 Scrivi codice su tag NFC", false);
@@ -1071,6 +1074,37 @@ public class MainActivity extends Activity {
         setContentView(scroll(root));
         handler.postDelayed(() -> { if (cards != null && !onListScreen) showDetail(index); },
                 REVEAL_MS);
+    }
+
+    /** Google Wallet: NexiCarte non invia nessun dato carta. Solo la banca
+     *  emittente può fare push provisioning (token certificato) verso
+     *  Google Wallet; qui apriamo Wallet e spieghiamo i passi in banca. */
+    private void showWalletGuide() {
+        new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle("Pagare NFC con Google Wallet")
+                .setMessage("Per pagare contactless serve che la carta sia in "
+                        + "Google Wallet con un token emesso dalla banca: solo "
+                        + "la banca emittente può aggiungerla (push "
+                        + "provisioning certificato). NexiCarte non invia "
+                        + "nessun dato della carta a Google o alla banca.\n\n"
+                        + "1) Apri l'app della tua banca.\n"
+                        + "2) Cerca la carta e «Aggiungi a Google Wallet».\n"
+                        + "3) Conferma in app banca: il token NFC lo crea la banca.\n"
+                        + "In alternativa apri Google Wallet e aggiungi la carta "
+                        + "a mano da lì (i dati li scrivi tu in Google Wallet).")
+                .setPositiveButton("Apri Google Wallet", (d, w) -> {
+                    Intent i = getPackageManager().getLaunchIntentForPackage(
+                            "com.google.android.apps.walletnfcrel");
+                    if (i == null) {
+                        i = new Intent(Intent.ACTION_VIEW,
+                                Uri.parse("https://wallet.google/"));
+                    }
+                    externalFlow = true;
+                    try { startActivity(i); }
+                    catch (Exception e) { externalFlow = false; toast("Google Wallet non disponibile"); }
+                })
+                .setNegativeButton("Chiudi", null)
+                .show();
     }
 
     // ---------- NFC: lettura tag e scrittura codice su tag ----------
@@ -1548,7 +1582,7 @@ public class MainActivity extends Activity {
                 BitmapFactory.decodeStream(in, null, bounds);
             }
             int sample = 1;
-            while (Math.max(bounds.outWidth, bounds.outHeight) / (sample * 2) >= 2000) {
+            while (Math.max(bounds.outWidth, bounds.outHeight) / (sample * 2) >= 2600) {
                 sample *= 2;
             }
             BitmapFactory.Options opts = new BitmapFactory.Options();
@@ -1559,8 +1593,8 @@ public class MainActivity extends Activity {
             }
             if (bmp == null) return null;
             int max = Math.max(bmp.getWidth(), bmp.getHeight());
-            if (max > 2000) {
-                float scale = 2000f / max;
+            if (max > 2600) {
+                float scale = 2600f / max;
                 bmp = Bitmap.createScaledBitmap(bmp,
                         Math.round(bmp.getWidth() * scale),
                         Math.round(bmp.getHeight() * scale), true);
@@ -1604,6 +1638,46 @@ public class MainActivity extends Activity {
         return getFilesDir();
     }
 
+    /** Variante OCR: scala, grigi+contrasto (inversione se scura),
+     *  soglia forte o rotazione. Tutto sul telefono. */
+    private Bitmap ocrVariant(Bitmap src, int mode, int rotate) {
+        Bitmap bmp = src;
+        int max = Math.max(bmp.getWidth(), bmp.getHeight());
+        float scale = Math.min(2f, 2600f / Math.max(1, max));
+        if (scale != 1f) {
+            bmp = Bitmap.createScaledBitmap(bmp,
+                    Math.max(1, Math.round(bmp.getWidth() * scale)),
+                    Math.max(1, Math.round(bmp.getHeight() * scale)), true);
+        }
+        if (rotate != 0) {
+            Matrix m = new Matrix(); m.postRotate(rotate);
+            bmp = Bitmap.createBitmap(bmp, 0, 0, bmp.getWidth(),
+                    bmp.getHeight(), m, true);
+        }
+        int w = bmp.getWidth(), h = bmp.getHeight();
+        int[] px = new int[w * h];
+        bmp.getPixels(px, 0, w, 0, 0, w, h);
+        int min = 255, maxG = 0;
+        int[] gray = new int[px.length];
+        for (int i = 0; i < px.length; i++) {
+            int c = px[i];
+            int g = (int) (Color.red(c) * 0.299 + Color.green(c) * 0.587
+                    + Color.blue(c) * 0.114);
+            gray[i] = g; min = Math.min(min, g); maxG = Math.max(maxG, g);
+        }
+        int range = Math.max(1, maxG - min);
+        boolean invert = (min + maxG) / 2 < 110;
+        for (int i = 0; i < px.length; i++) {
+            int g = (gray[i] - min) * 255 / range;
+            if (invert) g = 255 - g;
+            if (mode == 1) g = g > 165 ? 255 : 0;
+            px[i] = Color.rgb(g, g, g);
+        }
+        Bitmap out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+        out.setPixels(px, 0, w, 0, 0, w, h);
+        return out;
+    }
+
     private void runOcr(Bitmap bmp, String photoDataUrl) { runOcrSide(bmp, photoDataUrl, 0); }
 
     /** side: 0 = singolo lato, 1 = fronte guidato, 2 = retro guidato. */
@@ -1626,6 +1700,7 @@ public class MainActivity extends Activity {
                 ? TYPE_VALUES[fType.getSelectedItemPosition()] : "";
         io.execute(() -> {
             String rawText = "";
+            final java.util.Map<String, String>[] combinedBox = new java.util.Map[1];
             int confidence = 0;
             String barcodeValue = "", barcodeFormat = "";
             try {
@@ -1652,10 +1727,34 @@ public class MainActivity extends Activity {
                 try {
                     if (api.init(dataPath.getAbsolutePath(), "ita+eng",
                             TessBaseAPI.OEM_LSTM_ONLY)) {
-                        api.setPageSegMode(TessBaseAPI.PageSegMode.PSM_AUTO);
-                        api.setImage(bmp);
-                        rawText = api.getUTF8Text();
-                        confidence = api.meanConfidence();
+                        // multi-pass locale: contrasto, soglia, rotazioni;
+                        // le letture votano campo per campo (combinePasses)
+                        java.util.List<java.util.Map<String, String>> passes =
+                                new java.util.ArrayList<>();
+                        int[][] variants = {{0, 0}, {1, 0}, {0, 90}, {0, 270}};
+                        int bestScore = -1;
+                        for (int vi = 0; vi < variants.length; vi++) {
+                            if (vi == 1 && bestScore >= 132) break;
+                            if (vi >= 2 && bestScore >= 110) break;
+                            api.setPageSegMode(TessBaseAPI.PageSegMode.PSM_AUTO);
+                            api.setImage(ocrVariant(bmp, variants[vi][0],
+                                    variants[vi][1]));
+                            String t = api.getUTF8Text();
+                            int c = api.meanConfidence();
+                            java.util.Map<String, String> p = OcrParse.parse(
+                                    t == null ? "" : t, typeHint, barcodeValue);
+                            int found = 0;
+                            for (String k : OcrParse.ALL_KEYS)
+                                if (!p.getOrDefault(k, "").isEmpty()) found++;
+                            int score = found * 12 + c;
+                            passes.add(p);
+                            if (score > bestScore) {
+                                bestScore = score;
+                                rawText = t == null ? "" : t;
+                                confidence = c;
+                            }
+                        }
+                        combinedBox[0] = OcrParse.combinePasses(passes);
                     }
                 } finally {
                     api.recycle();
@@ -1668,7 +1767,9 @@ public class MainActivity extends Activity {
                 progress.dismiss();
                 if (cards == null) return; // bloccato nel frattempo
                 armAutoLock();
-                java.util.Map<String, String> parsed = OcrParse.parse(fRaw, typeHint, fBarcode);
+                java.util.Map<String, String> parsed = combinedBox[0] != null
+                        ? combinedBox[0]
+                        : OcrParse.parse(fRaw, typeHint, fBarcode);
                 if (!fBarcode.isEmpty()) {
                     // codice letto dalla foto: affidabilità massima; se l'OCR
                     // ne aveva trovato un altro, resta come altro codice
