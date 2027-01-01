@@ -109,8 +109,8 @@ check("index: avviso 'Non salvare mai il CVV' presente",
 check("index: nessuna chiamata di rete (fetch/XHR/WebSocket/sendBeacon)",
   !/\bfetch\s*\(/.test(html) && !/XMLHttpRequest/.test(html) &&
   !/WebSocket/.test(html) && !/sendBeacon/.test(html));
-check("index: nessun URL esterno / CDN a runtime",
-  !/https?:\/\//i.test(html) && !/(src|href)\s*=\s*"\/\//i.test(html));
+check("index: nessun URL esterno / CDN a runtime (solo link Wallet cliccato dall'utente, nessun dato)",
+  !/https?:\/\/(?!wallet\.google\/)/i.test(html) && !/(src|href)\s*=\s*"\/\//i.test(html));
 check("index: CSP connect-src 'self' (solo file OCR dello stesso sito, nessun server dati)",
   html.includes("connect-src 'self'") && !html.includes("connect-src 'none'") &&
   html.includes("worker-src 'self'") && html.includes("'wasm-unsafe-eval'"));
