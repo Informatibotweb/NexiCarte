@@ -121,8 +121,8 @@ check("index: PBKDF2-SHA256 600000 + AES-GCM 256 + salt16/iv12",
   html.includes('"AES-GCM"') && html.includes("length: 256") &&
   html.includes("Uint8Array(16)") && html.includes("Uint8Array(12)"));
 check("index: nessun console.log (niente plaintext nei log)", !/console\.log/.test(html));
-check("index: auto-lock 2 min + reveal 15 s",
-  html.includes("2 * 60 * 1000") && html.includes("15 * 1000"));
+check("index: auto-lock 45 s + reveal 10 s + blocco immediato uscita",
+  html.includes("45 * 1000") && html.includes("10 * 1000") && html.includes("visibilitychange") && html.includes("pagehide"));
 check("index: BarcodeDetector + fallback manuale",
   html.includes("BarcodeDetector") && html.includes("a mano"));
 check("index: Code128 + EAN13 + QR locali",
