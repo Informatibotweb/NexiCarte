@@ -168,31 +168,51 @@ public class MainActivity extends Activity {
         else super.onBackPressed();
     }
 
-    /** Uscita dalla lista: conferma con password o biometria, poi blocco + chiusura.
-     *  Android non permette di intercettare Home/recents: li' il blocco e' immediato
-     *  (onPause/onStop) e al rientro serve comunque lo sblocco. */
+    /** Uscita dalla lista: appena password o impronta sono corrette, NexiCarte
+     *  si chiude direttamente. Non basta sbloccare i pulsanti/Home/Recents:
+     *  prima si disattiva l'eventuale fissaggio schermo, poi si rimuove il task. */
     private void confirmExit() {
         final EditText pw = field("Password per uscire", true);
         AlertDialog.Builder b = new AlertDialog.Builder(this)
-                .setTitle("Uscire da NexiCarte?")
-                .setMessage("Conferma con la password: le carte si bloccano subito e per "
-                        + "rientrare servirà password o biometria.")
+                .setTitle("Sblocca ed esci subito?")
+                .setMessage("Inserisci la password oppure usa l'impronta: appena "
+                        + "l'autenticazione riesce, NexiCarte esce direttamente.")
                 .setView(pw)
-                .setPositiveButton("Blocca ed esci", (d, w) -> {
+                .setPositiveButton("Sblocca ed esci", (d, w) -> {
                     if (passwordMatches(pw.getText().toString())) {
-                        lock();
-                        finishAndRemoveTask();
+                        exitNow();
                     } else {
                         toast("Password errata: non esco");
                     }
                 })
                 .setNegativeButton("Resta", null);
         if (biometricEnabled() && biometricAvailable()) {
-            b.setNeutralButton("Biometria", (d, w) -> promptBiometricAny(
-                    "Conferma uscita", "Impronta o volto per bloccare ed uscire",
-                    () -> { lock(); finishAndRemoveTask(); }));
+            b.setNeutralButton("Impronta", (d, w) -> promptBiometricAny(
+                    "Sblocca ed esci", "Impronta o volto: NexiCarte uscirà subito",
+                    this::exitNow));
         }
         b.show();
+    }
+
+    /** Chiusura immediata dopo autenticazione riuscita.
+     *  In modalità blindata finishAndRemoveTask() da solo può lasciare l'app
+     *  fissata sullo schermo: stopLockTask() deve avvenire prima. Non mostriamo
+     *  la schermata di blocco, altrimenti l'utente resta dentro l'app. */
+    private void exitNow() {
+        handler.removeCallbacks(autoLock);
+        handler.removeCallbacks(clearClipboard);
+        stopNfcReader();
+        nfcWriteValue = null;
+        clearSensitiveClipboard();
+        onListScreen = false;
+        cards = null;
+        if (password != null) {
+            java.util.Arrays.fill(password, '\0');
+            password = null;
+        }
+        photoFront = photoBack = "";
+        try { stopLockTask(); } catch (Exception ignored) {}
+        finishAndRemoveTask();
     }
 
     private boolean passwordMatches(String candidate) {
@@ -560,12 +580,10 @@ public class MainActivity extends Activity {
         nfcBtn.setOnClickListener(v -> showNfc());
         root.addView(nfcBtn);
         if (isPinned()) {
-            Button unpin = button("🔓 Esci da modalità blindata (con conferma)", false);
-            unpin.setOnClickListener(v -> reauth("Esci da modalità blindata", () -> {
-                try { stopLockTask(); } catch (Exception ignored) {}
-                toast("Modalità blindata disattivata");
-                showList();
-            }));
+            Button unpin = button("🔓 Sblocca ed esci subito", true);
+            // Password o impronta corrette = uscita diretta, senza restare
+            // nella lista con i soli pulsanti sbloccati.
+            unpin.setOnClickListener(v -> confirmExit());
             root.addView(unpin);
         } else {
             Button pin = button("🛡 Modalità blindata: blocca Home e Recents", false);
@@ -575,12 +593,18 @@ public class MainActivity extends Activity {
         root.addView(text("NexiCarte non compare nelle app recenti (recents) e si blocca "
                 + "appena esci. Android normale non permette a un'app di disabilitare il tasto "
                 + "Recents: la Modalità blindata (fissaggio schermo di sistema) blocca Home e "
-                + "Recents finché non la disattivi tu con conferma. Per pagare contactless "
+                + "Recents finché non tocchi «Sblocca ed esci subito»: con password o impronta "
+                + "corretta NexiCarte esce direttamente. Per pagare contactless "
                 + "serve il wallet della banca: NexiCarte non può emettere pagamenti NFC.",
                 13, MUTED, false));
         Button lockBtn = button("Blocca ora", false);
         lockBtn.setOnClickListener(v -> lock());
         root.addView(lockBtn);
+        if (!isPinned()) {
+            Button exitBtn = button("🔓 Sblocca ed esci subito", true);
+            exitBtn.setOnClickListener(v -> confirmExit());
+            root.addView(exitBtn);
+        }
         setContentView(scroll(root));
     }
 
@@ -705,9 +729,9 @@ public class MainActivity extends Activity {
         new AlertDialog.Builder(this)
                 .setTitle("Modalità blindata")
                 .setMessage("Android fissa NexiCarte sullo schermo: i tasti Home e Recents "
-                        + "(app aperte) smettono di far uscire dall'app. Per uscire dovrai "
-                        + "disattivarla da NexiCarte con password/biometria (o con la gesture "
-                        + "di sistema + PIN del telefono). Attivala?")
+                        + "(app aperte) smettono di far uscire dall'app. Per uscire toccherai "
+                        + "«Sblocca ed esci subito»: appena password o impronta sono corrette, "
+                        + "NexiCarte uscirà direttamente. Attivala?")
                 .setPositiveButton("Attiva", (d, w) -> {
                     try {
                         startLockTask();
