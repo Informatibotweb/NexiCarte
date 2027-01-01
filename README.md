@@ -27,3 +27,9 @@ Codice senza segreti. Librerie: ZXing (Apache-2.0) su Android; librerie web vend
 
 ## 1.2.2 — uscita diretta dopo sblocco
 - Pulsante **«Sblocca ed esci subito»**: appena password o impronta sono corrette, NexiCarte esce direttamente. In modalità blindata disattiva prima il fissaggio schermo (`stopLockTask`) e poi rimuove il task (`finishAndRemoveTask`), senza restare nella lista con i soli pulsanti sbloccati.
+
+## 1.3.0 — sezioni e animazioni
+- **Documenti**: Identità, Sanitaria, Patente.
+- **Pagamenti**: Credito, Debito, Gift card, Altre; le carte esistenti `payment` restano visibili come Credito/Debito.
+- Grafica e animazioni originali ispirate a pattern UI moderni visti su Figma/CodePen: aurora/glass sul web, ingresso scaglionato delle carte, shine, micro-pressione Android e supporto `prefers-reduced-motion`. Nessun codice, asset o design proprietario copiato.
+- Sicurezza, vault ed uscita diretta dopo password/impronta invariati.
