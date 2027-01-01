@@ -1,0 +1,1031 @@
+package app.nexiquar.carte;
+
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.hardware.biometrics.BiometricManager;
+import android.hardware.biometrics.BiometricPrompt;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.CancellationSignal;
+import android.os.Handler;
+import android.os.Looper;
+import android.provider.Settings;
+import android.security.keystore.KeyGenParameterSpec;
+import android.security.keystore.KeyProperties;
+import android.text.InputType;
+import android.util.Base64;
+import android.view.Gravity;
+import android.view.MotionEvent;
+import android.view.View;
+import android.view.WindowManager;
+import android.widget.ArrayAdapter;
+import android.widget.Button;
+import android.widget.EditText;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.Spinner;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import com.google.zxing.BarcodeFormat;
+import com.google.zxing.MultiFormatWriter;
+import com.google.zxing.common.BitMatrix;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.security.KeyStore;
+import java.util.UUID;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ExecutorService;
+
+import javax.crypto.Cipher;
+import javax.crypto.KeyGenerator;
+import javax.crypto.SecretKey;
+import javax.crypto.spec.GCMParameterSpec;
+
+/**
+ * NexiCarte: portafoglio carte cifrato (vault compatibile con la versione web).
+ * Nessun dato lascia il telefono; nessun CVV viene mai chiesto o salvato.
+ */
+public class MainActivity extends Activity {
+    private static final int BG = 0xFF17102B;
+    private static final int SURFACE = 0xFF241845;
+    private static final int ACCENT = 0xFF8B5CF6;
+    private static final int ACCENT2 = 0xFF22D3EE;
+    private static final int TEXT = 0xFFF5F3FF;
+    private static final int MUTED = 0xFFB8B0D8;
+    private static final long AUTO_LOCK_MS = 60_000;
+    private static final long REVEAL_MS = 15_000;
+    private static final int REQ_PHOTO_FRONT = 11, REQ_PHOTO_BACK = 12, REQ_SCAN = 13,
+            REQ_EXPORT = 14, REQ_IMPORT = 15;
+    private static final String BIO_ALIAS = "nexicarte_bio";
+    private static final int[] PALETTE = {0xFF7C3AED, 0xFF0891B2, 0xFFDB2777, 0xFF059669,
+            0xFFD97706, 0xFF2563EB, 0xFFDC2626, 0xFF334155};
+    private static final String[] TYPE_LABELS = {"Sanitaria", "Pagamento", "Altro"};
+    private static final String[] TYPE_VALUES = {"health", "payment", "other"};
+    private static final String[] FORMAT_LABELS = {"Code 128", "EAN-13", "QR", "Code 39"};
+    private static final String[] FORMAT_VALUES = {"CODE_128", "EAN_13", "QR_CODE", "CODE_39"};
+
+    private final Handler handler = new Handler(Looper.getMainLooper());
+    private final ExecutorService io = Executors.newSingleThreadExecutor();
+    private File vaultFile;
+    private JSONArray cards;          // null = bloccato
+    private char[] password;          // solo in memoria, mai salvata in chiaro
+    private boolean externalFlow;     // picker/scanner aperti: non bloccare
+    private boolean biometricShowing;
+    private boolean busy;
+
+    // stato schermata modifica
+    private int editingIndex = -1;
+    private EditText fTitle, fHolder, fNumber, fExpiry, fNotes, fBarcode;
+    private Spinner fType, fFormat;
+    private ImageView imgFront, imgBack;
+    private String photoFront = "", photoBack = "";
+    private int editColor = PALETTE[0];
+    private LinearLayout colorRow;
+
+    private final Runnable autoLock = this::lock;
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        getWindow().setFlags(WindowManager.LayoutParams.FLAG_SECURE,
+                WindowManager.LayoutParams.FLAG_SECURE);
+        vaultFile = new File(getFilesDir(), "vault.json");
+        showLock(!vaultFile.exists());
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        if (cards != null && !externalFlow && !biometricShowing) lock();
+    }
+
+    @Override
+    public boolean dispatchTouchEvent(MotionEvent ev) {
+        if (cards != null && ev.getAction() == MotionEvent.ACTION_DOWN) {
+            handler.removeCallbacks(autoLock);
+            handler.postDelayed(autoLock, AUTO_LOCK_MS);
+        }
+        return super.dispatchTouchEvent(ev);
+    }
+
+    private void lock() {
+        handler.removeCallbacks(autoLock);
+        cards = null;
+        if (password != null) { java.util.Arrays.fill(password, '\0'); password = null; }
+        photoFront = photoBack = "";
+        showLock(!vaultFile.exists());
+    }
+
+    // ---------- helper UI ----------
+    private int dp(int v) { return Math.round(v * getResources().getDisplayMetrics().density); }
+
+    private LinearLayout column(int padding) {
+        LinearLayout l = new LinearLayout(this);
+        l.setOrientation(LinearLayout.VERTICAL);
+        l.setPadding(dp(padding), dp(padding), dp(padding), dp(padding));
+        l.setBackgroundColor(BG);
+        return l;
+    }
+
+    private ScrollView scroll(View content) {
+        ScrollView s = new ScrollView(this);
+        s.setBackgroundColor(BG);
+        s.addView(content);
+        return s;
+    }
+
+    private TextView text(String s, int size, int color, boolean bold) {
+        TextView t = new TextView(this);
+        t.setText(s);
+        t.setTextSize(size);
+        t.setTextColor(color);
+        if (bold) t.setTypeface(Typeface.DEFAULT_BOLD);
+        return t;
+    }
+
+    private GradientDrawable rounded(int color, int radiusDp) {
+        GradientDrawable g = new GradientDrawable();
+        g.setColor(color);
+        g.setCornerRadius(dp(radiusDp));
+        return g;
+    }
+
+    private Button button(String label, boolean primary) {
+        Button b = new Button(this);
+        b.setText(label);
+        b.setAllCaps(false);
+        b.setTextSize(16);
+        b.setTextColor(primary ? Color.WHITE : TEXT);
+        b.setBackground(rounded(primary ? ACCENT : SURFACE, 14));
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(52));
+        p.topMargin = dp(10);
+        b.setLayoutParams(p);
+        return b;
+    }
+
+    private EditText field(String hint, boolean passwordField) {
+        EditText e = new EditText(this);
+        e.setHint(hint);
+        e.setHintTextColor(MUTED);
+        e.setTextColor(TEXT);
+        e.setTextSize(16);
+        e.setBackground(rounded(SURFACE, 12));
+        e.setPadding(dp(14), dp(12), dp(14), dp(12));
+        if (passwordField) e.setInputType(InputType.TYPE_CLASS_TEXT
+                | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        p.topMargin = dp(10);
+        e.setLayoutParams(p);
+        return e;
+    }
+
+    private TextView label(String s) {
+        TextView t = text(s, 13, MUTED, true);
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        p.topMargin = dp(16);
+        t.setLayoutParams(p);
+        return t;
+    }
+
+    private void toast(String s) { Toast.makeText(this, s, Toast.LENGTH_LONG).show(); }
+
+    // ---------- schermata blocco / creazione ----------
+    private void showLock(boolean createMode) {
+        LinearLayout root = column(24);
+        root.setGravity(Gravity.CENTER_HORIZONTAL);
+        TextView logo = text("💳", 56, TEXT, false);
+        logo.setGravity(Gravity.CENTER);
+        root.addView(logo);
+        TextView title = text("NexiCarte", 30, TEXT, true);
+        title.setGravity(Gravity.CENTER);
+        root.addView(title);
+        TextView sub = text(createMode
+                ? "Crea il tuo portafoglio cifrato.\nLa password non può essere recuperata: conservala bene."
+                : "Inserisci la password per sbloccare le tue carte.",
+                15, MUTED, false);
+        sub.setGravity(Gravity.CENTER);
+        sub.setPadding(0, dp(8), 0, dp(16));
+        root.addView(sub);
+
+        EditText pw = field(createMode ? "Password (minimo 10 caratteri)" : "Password", true);
+        root.addView(pw);
+        EditText confirm = null;
+        if (createMode) {
+            confirm = field("Ripeti la password", true);
+            root.addView(confirm);
+        }
+        final EditText confirmRef = confirm;
+        Button go = button(createMode ? "Crea portafoglio" : "Sblocca", true);
+        go.setOnClickListener(v -> {
+            if (busy) return;
+            String p1 = pw.getText().toString();
+            if (createMode) {
+                if (p1.length() < 10) { toast("Password troppo corta: minimo 10 caratteri"); return; }
+                if (!p1.equals(confirmRef.getText().toString())) {
+                    toast("Le password non coincidono"); return;
+                }
+                createVault(p1.toCharArray());
+            } else {
+                if (p1.isEmpty()) { toast("Inserisci la password"); return; }
+                unlock(p1.toCharArray());
+            }
+        });
+        root.addView(go);
+
+        if (!createMode && biometricEnabled() && biometricAvailable()) {
+            Button bio = button("Sblocca con impronta / volto", false);
+            bio.setOnClickListener(v -> unlockWithBiometric());
+            root.addView(bio);
+            handler.postDelayed(() -> { if (cards == null) unlockWithBiometric(); }, 400);
+        }
+        if (!createMode) {
+            Button imp = button("Importa vault cifrato…", false);
+            imp.setOnClickListener(v -> startImport());
+            root.addView(imp);
+        }
+        TextView warn = text("⚠️ Non salvare mai il CVV (le 3 cifre sul retro): NexiCarte non lo chiede e non lo memorizza.",
+                13, 0xFFFBBF24, false);
+        warn.setPadding(0, dp(20), 0, 0);
+        root.addView(warn);
+        setContentView(scroll(root));
+    }
+
+    private void createVault(char[] pw) {
+        busy = true;
+        io.execute(() -> {
+            try {
+                String plain = new JSONObject().put("cards", new JSONArray()).toString();
+                String vault = Vault.encrypt(pw, plain);
+                Files.write(vaultFile.toPath(), vault.getBytes(StandardCharsets.UTF_8));
+                runOnUiThread(() -> {
+                    busy = false;
+                    password = pw;
+                    cards = new JSONArray();
+                    armAutoLock();
+                    toast("Portafoglio creato");
+                    showList();
+                });
+            } catch (Exception e) {
+                runOnUiThread(() -> { busy = false; toast("Creazione fallita"); });
+            }
+        });
+    }
+
+    private void unlock(char[] pw) {
+        busy = true;
+        io.execute(() -> {
+            try {
+                String vault = new String(Files.readAllBytes(vaultFile.toPath()),
+                        StandardCharsets.UTF_8);
+                String plain = Vault.decrypt(pw, vault);
+                JSONArray parsed = new JSONObject(plain).optJSONArray("cards");
+                runOnUiThread(() -> {
+                    busy = false;
+                    password = pw;
+                    cards = parsed != null ? parsed : new JSONArray();
+                    armAutoLock();
+                    showList();
+                });
+            } catch (Exception e) {
+                runOnUiThread(() -> {
+                    busy = false;
+                    java.util.Arrays.fill(pw, '\0');
+                    toast("Password errata o vault danneggiato");
+                });
+            }
+        });
+    }
+
+    private void armAutoLock() {
+        handler.removeCallbacks(autoLock);
+        handler.postDelayed(autoLock, AUTO_LOCK_MS);
+    }
+
+    /** Ricifra e salva il vault (in background). */
+    private void save(Runnable after) {
+        final JSONArray snapshot = cards;
+        final char[] pw = password;
+        io.execute(() -> {
+            try {
+                String plain = new JSONObject().put("cards", snapshot).toString();
+                String vault = Vault.encrypt(pw, plain);
+                File tmp = new File(getFilesDir(), "vault.json.tmp");
+                Files.write(tmp.toPath(), vault.getBytes(StandardCharsets.UTF_8));
+                if (!tmp.renameTo(vaultFile)) {
+                    Files.write(vaultFile.toPath(), vault.getBytes(StandardCharsets.UTF_8));
+                    tmp.delete();
+                }
+                if (after != null) runOnUiThread(after);
+            } catch (Exception e) {
+                runOnUiThread(() -> toast("Salvataggio fallito"));
+            }
+        });
+    }
+
+    // ---------- lista ----------
+    private void showList() {
+        LinearLayout root = column(20);
+        root.addView(text("Le mie carte", 26, TEXT, true));
+        root.addView(text(cards.length() == 0
+                ? "Nessuna carta ancora. Aggiungi la prima!"
+                : cards.length() + (cards.length() == 1 ? " carta" : " carte")
+                        + " · si blocca da solo dopo 1 minuto",
+                14, MUTED, false));
+
+        for (int i = 0; i < cards.length(); i++) {
+            JSONObject c = cards.optJSONObject(i);
+            if (c == null) continue;
+            final int index = i;
+            LinearLayout card = new LinearLayout(this);
+            card.setOrientation(LinearLayout.VERTICAL);
+            int color = parseColor(c.optString("color"), PALETTE[0]);
+            GradientDrawable g = new GradientDrawable(
+                    GradientDrawable.Orientation.TL_BR,
+                    new int[]{color, darken(color)});
+            g.setCornerRadius(dp(18));
+            card.setBackground(g);
+            card.setPadding(dp(18), dp(16), dp(18), dp(16));
+            LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            p.topMargin = dp(14);
+            card.setLayoutParams(p);
+            card.addView(text(typeLabel(c.optString("type")) + "  ·  "
+                    + c.optString("title", "Carta"), 18, Color.WHITE, true));
+            String holder = c.optString("holder");
+            if (!holder.isEmpty()) card.addView(text(holder, 14, 0xE6FFFFFF, false));
+            TextView num = text(maskNumber(c.optString("number")), 17, Color.WHITE, false);
+            num.setPadding(0, dp(10), 0, 0);
+            card.addView(num);
+            String expiry = c.optString("expiry");
+            if (!expiry.isEmpty()) card.addView(text("Scadenza " + expiry, 13, 0xE6FFFFFF, false));
+            card.setOnClickListener(v -> showDetail(index));
+            root.addView(card);
+        }
+
+        Button add = button("＋ Aggiungi carta", true);
+        add.setOnClickListener(v -> showEdit(-1));
+        root.addView(add);
+
+        root.addView(label("Portafoglio"));
+        if (biometricAvailable()) {
+            Button bio = button(biometricEnabled()
+                    ? "Disattiva sblocco biometrico" : "Attiva sblocco biometrico", false);
+            bio.setOnClickListener(v -> {
+                if (biometricEnabled()) { disableBiometric(); toast("Biometria disattivata"); showList(); }
+                else enableBiometric();
+            });
+            root.addView(bio);
+        }
+        Button exp = button("Esporta vault cifrato…", false);
+        exp.setOnClickListener(v -> startExport());
+        root.addView(exp);
+        Button imp = button("Importa vault cifrato…", false);
+        imp.setOnClickListener(v -> startImport());
+        root.addView(imp);
+        Button lockBtn = button("Blocca ora", false);
+        lockBtn.setOnClickListener(v -> lock());
+        root.addView(lockBtn);
+        setContentView(scroll(root));
+    }
+
+    // ---------- dettaglio ----------
+    private void showDetail(int index) {
+        JSONObject c = cards.optJSONObject(index);
+        if (c == null) { showList(); return; }
+        LinearLayout root = column(20);
+        Button back = button("‹ Indietro", false);
+        back.setOnClickListener(v -> showList());
+        root.addView(back);
+        root.addView(text(c.optString("title", "Carta"), 26, TEXT, true));
+        root.addView(text(typeLabel(c.optString("type")), 14, ACCENT2, true));
+
+        addDetailRow(root, "Intestatario", c.optString("holder"));
+        // numero mascherato con reveal temporaneo
+        root.addView(label("Numero"));
+        TextView num = text(maskNumber(c.optString("number")), 20, TEXT, true);
+        root.addView(num);
+        final boolean[] shown = {false};
+        Button reveal = button("Mostra numero (15 secondi)", false);
+        Runnable hide = () -> {
+            shown[0] = false;
+            num.setText(maskNumber(c.optString("number")));
+            reveal.setText("Mostra numero (15 secondi)");
+        };
+        reveal.setOnClickListener(v -> {
+            if (shown[0]) { handler.removeCallbacks(hide); hide.run(); }
+            else {
+                shown[0] = true;
+                num.setText(groupNumber(c.optString("number")));
+                reveal.setText("Nascondi numero");
+                handler.postDelayed(hide, REVEAL_MS);
+            }
+        });
+        if (!c.optString("number").isEmpty()) root.addView(reveal);
+        addDetailRow(root, "Scadenza", c.optString("expiry"));
+        addDetailRow(root, "Note", c.optString("notes"));
+        addDetailRow(root, "Codice a barre", c.optString("barcodeValue"));
+
+        Bitmap front = decodeDataUrl(c.optString("frontPhoto"));
+        if (front != null) { root.addView(label("Fronte")); root.addView(photoView(front)); }
+        Bitmap backBmp = decodeDataUrl(c.optString("backPhoto"));
+        if (backBmp != null) { root.addView(label("Retro")); root.addView(photoView(backBmp)); }
+
+        if (!barcodeValueOf(c).isEmpty()) {
+            Button show = button("Mostra codice a tutto schermo", true);
+            show.setOnClickListener(v -> showBarcodeFullscreen(c, index));
+            root.addView(show);
+        }
+        Button edit = button("Modifica", false);
+        edit.setOnClickListener(v -> showEdit(index));
+        root.addView(edit);
+        Button del = button("Elimina carta", false);
+        del.setTextColor(0xFFFCA5A5);
+        del.setOnClickListener(v -> new AlertDialog.Builder(this)
+                .setTitle("Eliminare questa carta?")
+                .setMessage("L'operazione non può essere annullata.")
+                .setPositiveButton("Elimina", (d, w) -> {
+                    cards.remove(index);
+                    save(() -> { toast("Carta eliminata"); showList(); });
+                })
+                .setNegativeButton("Annulla", null)
+                .show());
+        root.addView(del);
+        setContentView(scroll(root));
+    }
+
+    private void addDetailRow(LinearLayout root, String name, String value) {
+        if (value == null || value.isEmpty()) return;
+        root.addView(label(name));
+        root.addView(text(value, 17, TEXT, false));
+    }
+
+    private ImageView photoView(Bitmap bmp) {
+        ImageView iv = new ImageView(this);
+        iv.setImageBitmap(bmp);
+        iv.setAdjustViewBounds(true);
+        iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        p.topMargin = dp(8);
+        iv.setLayoutParams(p);
+        return iv;
+    }
+
+    // ---------- codice a tutto schermo ----------
+    private String barcodeValueOf(JSONObject c) {
+        String v = c.optString("barcodeValue").trim();
+        if (!v.isEmpty()) return v;
+        return c.optString("number").replaceAll("[^0-9A-Za-z]", "");
+    }
+
+    private void showBarcodeFullscreen(JSONObject c, int index) {
+        String value = barcodeValueOf(c);
+        BarcodeFormat format = parseFormat(c.optString("barcodeFormat"));
+        Bitmap bmp = null;
+        try {
+            bmp = renderBarcode(value, format);
+        } catch (Exception e) {
+            try { bmp = renderBarcode(value, BarcodeFormat.CODE_128); }
+            catch (Exception ignored) {}
+        }
+        if (bmp == null) { toast("Codice non generabile da questo valore"); return; }
+
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setGravity(Gravity.CENTER);
+        root.setBackgroundColor(Color.WHITE);
+        root.setPadding(dp(24), dp(24), dp(24), dp(24));
+        TextView t = text(c.optString("title", "Carta"), 20, Color.BLACK, true);
+        t.setGravity(Gravity.CENTER);
+        root.addView(t);
+        ImageView iv = new ImageView(this);
+        iv.setImageBitmap(bmp);
+        iv.setAdjustViewBounds(true);
+        iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        p.topMargin = dp(20);
+        iv.setLayoutParams(p);
+        root.addView(iv);
+        TextView v = text(value, 16, Color.BLACK, false);
+        v.setGravity(Gravity.CENTER);
+        v.setPadding(0, dp(16), 0, 0);
+        root.addView(v);
+        TextView hint = text("Tocca per chiudere", 13, 0xFF666666, false);
+        hint.setGravity(Gravity.CENTER);
+        root.addView(hint);
+
+        WindowManager.LayoutParams lp = getWindow().getAttributes();
+        float oldBrightness = lp.screenBrightness;
+        lp.screenBrightness = 1.0f;
+        getWindow().setAttributes(lp);
+        root.setOnClickListener(view -> {
+            WindowManager.LayoutParams l2 = getWindow().getAttributes();
+            l2.screenBrightness = oldBrightness;
+            getWindow().setAttributes(l2);
+            showDetail(index);
+        });
+        setContentView(root);
+    }
+
+    private Bitmap renderBarcode(String value, BarcodeFormat format) throws Exception {
+        boolean qr = format == BarcodeFormat.QR_CODE;
+        BitMatrix m = new MultiFormatWriter().encode(value, format,
+                qr ? 800 : 1000, qr ? 800 : 420);
+        Bitmap bmp = Bitmap.createBitmap(m.getWidth(), m.getHeight(), Bitmap.Config.ARGB_8888);
+        for (int y = 0; y < m.getHeight(); y++)
+            for (int x = 0; x < m.getWidth(); x++)
+                bmp.setPixel(x, y, m.get(x, y) ? Color.BLACK : Color.WHITE);
+        return bmp;
+    }
+
+    private BarcodeFormat parseFormat(String s) {
+        try { return BarcodeFormat.valueOf(s); }
+        catch (Exception e) { return BarcodeFormat.CODE_128; }
+    }
+
+    // ---------- aggiungi / modifica ----------
+    private void showEdit(int index) {
+        editingIndex = index;
+        JSONObject c = index >= 0 ? cards.optJSONObject(index) : null;
+        photoFront = c != null ? c.optString("frontPhoto") : "";
+        photoBack = c != null ? c.optString("backPhoto") : "";
+        editColor = c != null ? parseColor(c.optString("color"), PALETTE[0]) : PALETTE[0];
+
+        LinearLayout root = column(20);
+        root.addView(text(index >= 0 ? "Modifica carta" : "Nuova carta", 24, TEXT, true));
+        TextView warn = text("⚠️ Non inserire mai il CVV (le 3 cifre sul retro).",
+                13, 0xFFFBBF24, false);
+        warn.setPadding(0, dp(6), 0, 0);
+        root.addView(warn);
+
+        root.addView(label("Tipo"));
+        fType = spinner(TYPE_LABELS, indexOf(TYPE_VALUES,
+                c != null ? c.optString("type", "other") : "other"));
+        root.addView(fType);
+        root.addView(label("Nome della carta *"));
+        fTitle = field("Es. Tessera sanitaria, Visa, Fidaty…", false);
+        if (c != null) fTitle.setText(c.optString("title"));
+        root.addView(fTitle);
+        root.addView(label("Intestatario"));
+        fHolder = field("Nome e cognome", false);
+        if (c != null) fHolder.setText(c.optString("holder"));
+        root.addView(fHolder);
+        root.addView(label("Numero"));
+        fNumber = field("Numero della carta", false);
+        fNumber.setInputType(InputType.TYPE_CLASS_TEXT);
+        if (c != null) fNumber.setText(c.optString("number"));
+        root.addView(fNumber);
+        root.addView(label("Scadenza"));
+        fExpiry = field("MM/AA", false);
+        if (c != null) fExpiry.setText(c.optString("expiry"));
+        root.addView(fExpiry);
+        root.addView(label("Codice a barre / QR"));
+        fBarcode = field("Valore del codice (o scansionalo)", false);
+        if (c != null) fBarcode.setText(c.optString("barcodeValue"));
+        root.addView(fBarcode);
+        Button scan = button("📷 Scansiona con la fotocamera", false);
+        scan.setOnClickListener(v -> {
+            externalFlow = true;
+            startActivityForResult(new Intent(this, ScanActivity.class), REQ_SCAN);
+        });
+        root.addView(scan);
+        root.addView(label("Formato codice"));
+        fFormat = spinner(FORMAT_LABELS, indexOf(FORMAT_VALUES,
+                c != null ? c.optString("barcodeFormat", "CODE_128") : "CODE_128"));
+        root.addView(fFormat);
+        root.addView(label("Note"));
+        fNotes = field("Note libere (niente CVV!)", false);
+        fNotes.setSingleLine(false);
+        if (c != null) fNotes.setText(c.optString("notes"));
+        root.addView(fNotes);
+
+        root.addView(label("Colore"));
+        colorRow = new LinearLayout(this);
+        colorRow.setOrientation(LinearLayout.HORIZONTAL);
+        root.addView(colorRow);
+        drawColorRow();
+
+        root.addView(label("Foto fronte"));
+        imgFront = new ImageView(this);
+        imgFront.setAdjustViewBounds(true);
+        Bitmap bf = decodeDataUrl(photoFront);
+        if (bf != null) imgFront.setImageBitmap(bf);
+        root.addView(imgFront);
+        Button pf = button(photoFront.isEmpty() ? "Scegli foto fronte…" : "Cambia foto fronte…", false);
+        pf.setOnClickListener(v -> pickPhoto(REQ_PHOTO_FRONT));
+        root.addView(pf);
+        root.addView(label("Foto retro"));
+        imgBack = new ImageView(this);
+        imgBack.setAdjustViewBounds(true);
+        Bitmap bb = decodeDataUrl(photoBack);
+        if (bb != null) imgBack.setImageBitmap(bb);
+        root.addView(imgBack);
+        Button pb = button(photoBack.isEmpty() ? "Scegli foto retro…" : "Cambia foto retro…", false);
+        pb.setOnClickListener(v -> pickPhoto(REQ_PHOTO_BACK));
+        root.addView(pb);
+
+        Button saveBtn = button("Salva carta", true);
+        saveBtn.setOnClickListener(v -> saveCard());
+        root.addView(saveBtn);
+        Button cancel = button("Annulla", false);
+        cancel.setOnClickListener(v -> { if (editingIndex >= 0) showDetail(editingIndex); else showList(); });
+        root.addView(cancel);
+        setContentView(scroll(root));
+    }
+
+    private Spinner spinner(String[] items, int selected) {
+        Spinner s = new Spinner(this);
+        ArrayAdapter<String> a = new ArrayAdapter<>(this,
+                android.R.layout.simple_spinner_dropdown_item, items);
+        s.setAdapter(a);
+        s.setSelection(Math.max(0, selected));
+        s.setBackground(rounded(SURFACE, 12));
+        s.setPadding(dp(10), dp(8), dp(10), dp(8));
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        p.topMargin = dp(10);
+        s.setLayoutParams(p);
+        return s;
+    }
+
+    private void drawColorRow() {
+        colorRow.removeAllViews();
+        for (int color : PALETTE) {
+            View chip = new View(this);
+            GradientDrawable g = new GradientDrawable();
+            g.setShape(GradientDrawable.OVAL);
+            g.setColor(color);
+            if (color == editColor) g.setStroke(dp(3), Color.WHITE);
+            chip.setBackground(g);
+            LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(dp(40), dp(40));
+            p.rightMargin = dp(10);
+            p.topMargin = dp(8);
+            chip.setLayoutParams(p);
+            chip.setOnClickListener(v -> { editColor = color; drawColorRow(); });
+            colorRow.addView(chip);
+        }
+    }
+
+    private void saveCard() {
+        String title = fTitle.getText().toString().trim();
+        if (title.isEmpty()) { toast("Dai un nome alla carta"); return; }
+        try {
+            JSONObject c = editingIndex >= 0 ? cards.getJSONObject(editingIndex) : new JSONObject();
+            if (editingIndex < 0) {
+                c.put("id", UUID.randomUUID().toString());
+                c.put("created", System.currentTimeMillis());
+            }
+            c.put("type", TYPE_VALUES[fType.getSelectedItemPosition()]);
+            c.put("title", title);
+            c.put("holder", fHolder.getText().toString().trim());
+            c.put("number", fNumber.getText().toString().trim());
+            c.put("expiry", fExpiry.getText().toString().trim());
+            c.put("notes", fNotes.getText().toString().trim());
+            c.put("barcodeValue", fBarcode.getText().toString().trim());
+            c.put("barcodeFormat", FORMAT_VALUES[fFormat.getSelectedItemPosition()]);
+            c.put("frontPhoto", photoFront);
+            c.put("backPhoto", photoBack);
+            c.put("color", String.format("#%06X", editColor & 0xFFFFFF));
+            if (editingIndex < 0) cards.put(c);
+            final int idx = editingIndex >= 0 ? editingIndex : cards.length() - 1;
+            save(() -> { toast("Carta salvata"); showDetail(idx); });
+        } catch (Exception e) {
+            toast("Salvataggio fallito");
+        }
+    }
+
+    // ---------- foto / scansione / export / import ----------
+    private void pickPhoto(int request) {
+        externalFlow = true;
+        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        i.setType("image/*");
+        i.addCategory(Intent.CATEGORY_OPENABLE);
+        startActivityForResult(i, request);
+    }
+
+    private void startExport() {
+        externalFlow = true;
+        Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+        i.setType("application/json");
+        i.putExtra(Intent.EXTRA_TITLE, "nexicarte-vault.json");
+        i.addCategory(Intent.CATEGORY_OPENABLE);
+        startActivityForResult(i, REQ_EXPORT);
+    }
+
+    private void startImport() {
+        new AlertDialog.Builder(this)
+                .setTitle("Importare un vault?")
+                .setMessage("Il portafoglio attuale verrà sostituito da quello importato. "
+                        + "Servirà la password di quel vault per sbloccarlo.")
+                .setPositiveButton("Scegli file…", (d, w) -> {
+                    externalFlow = true;
+                    Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                    i.setType("*/*");
+                    i.addCategory(Intent.CATEGORY_OPENABLE);
+                    startActivityForResult(i, REQ_IMPORT);
+                })
+                .setNegativeButton("Annulla", null)
+                .show();
+    }
+
+    @Override
+    protected void onActivityResult(int request, int result, Intent data) {
+        super.onActivityResult(request, result, data);
+        externalFlow = false;
+        if (cards != null) armAutoLock();
+        if (result != RESULT_OK || data == null) return;
+        try {
+            if (request == REQ_SCAN) {
+                String value = data.getStringExtra("value");
+                String format = data.getStringExtra("format");
+                if (value != null && fBarcode != null) {
+                    fBarcode.setText(value);
+                    int fi = indexOf(FORMAT_VALUES, format);
+                    if (fi >= 0 && fFormat != null) fFormat.setSelection(fi);
+                    toast("Codice letto: " + value);
+                }
+            } else if (request == REQ_PHOTO_FRONT || request == REQ_PHOTO_BACK) {
+                Uri uri = data.getData();
+                if (uri == null) return;
+                String dataUrl = photoToDataUrl(uri);
+                if (dataUrl == null) { toast("Foto non leggibile"); return; }
+                Bitmap bmp = decodeDataUrl(dataUrl);
+                if (request == REQ_PHOTO_FRONT) {
+                    photoFront = dataUrl;
+                    if (imgFront != null) imgFront.setImageBitmap(bmp);
+                } else {
+                    photoBack = dataUrl;
+                    if (imgBack != null) imgBack.setImageBitmap(bmp);
+                }
+            } else if (request == REQ_EXPORT) {
+                Uri uri = data.getData();
+                if (uri == null) return;
+                byte[] bytes = Files.readAllBytes(vaultFile.toPath());
+                try (OutputStream out = getContentResolver().openOutputStream(uri)) {
+                    out.write(bytes);
+                }
+                toast("Vault cifrato esportato");
+            } else if (request == REQ_IMPORT) {
+                Uri uri = data.getData();
+                if (uri == null) return;
+                String content;
+                try (InputStream in = getContentResolver().openInputStream(uri)) {
+                    content = new String(readAll(in), StandardCharsets.UTF_8);
+                }
+                if (!Vault.looksLikeVault(content)) {
+                    toast("Questo file non è un vault NexiCarte");
+                    return;
+                }
+                Files.write(vaultFile.toPath(), content.getBytes(StandardCharsets.UTF_8));
+                disableBiometric();
+                toast("Vault importato: sbloccalo con la sua password");
+                lock();
+            }
+        } catch (Exception e) {
+            toast("Operazione fallita");
+        }
+    }
+
+    private byte[] readAll(InputStream in) throws Exception {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        byte[] buf = new byte[8192];
+        int n;
+        while ((n = in.read(buf)) > 0) {
+            out.write(buf, 0, n);
+            if (out.size() > 64 * 1024 * 1024) throw new Exception("file troppo grande");
+        }
+        return out.toByteArray();
+    }
+
+    /** Ridimensiona a max 1200px, JPEG qualità 80, data URL. */
+    private String photoToDataUrl(Uri uri) {
+        try {
+            BitmapFactory.Options bounds = new BitmapFactory.Options();
+            bounds.inJustDecodeBounds = true;
+            try (InputStream in = getContentResolver().openInputStream(uri)) {
+                BitmapFactory.decodeStream(in, null, bounds);
+            }
+            int sample = 1;
+            while (Math.max(bounds.outWidth, bounds.outHeight) / (sample * 2) >= 1200) sample *= 2;
+            BitmapFactory.Options opts = new BitmapFactory.Options();
+            opts.inSampleSize = sample;
+            Bitmap bmp;
+            try (InputStream in = getContentResolver().openInputStream(uri)) {
+                bmp = BitmapFactory.decodeStream(in, null, opts);
+            }
+            if (bmp == null) return null;
+            int max = Math.max(bmp.getWidth(), bmp.getHeight());
+            if (max > 1200) {
+                float scale = 1200f / max;
+                bmp = Bitmap.createScaledBitmap(bmp,
+                        Math.round(bmp.getWidth() * scale),
+                        Math.round(bmp.getHeight() * scale), true);
+            }
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            bmp.compress(Bitmap.CompressFormat.JPEG, 80, out);
+            return "data:image/jpeg;base64,"
+                    + Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private Bitmap decodeDataUrl(String dataUrl) {
+        if (dataUrl == null || dataUrl.isEmpty()) return null;
+        try {
+            int comma = dataUrl.indexOf(',');
+            String b64 = comma >= 0 ? dataUrl.substring(comma + 1) : dataUrl;
+            byte[] bytes = Base64.decode(b64, Base64.DEFAULT);
+            return BitmapFactory.decodeByteArray(bytes, 0, bytes.length);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    // ---------- biometria ----------
+    private SharedPreferences prefs() { return getSharedPreferences("nexicarte", MODE_PRIVATE); }
+    private boolean biometricEnabled() { return prefs().contains("bio_ct"); }
+
+    private boolean biometricAvailable() {
+        if (Build.VERSION.SDK_INT < 28) return false;
+        try {
+            if (Build.VERSION.SDK_INT >= 29) {
+                BiometricManager bm = (BiometricManager) getSystemService(BIOMETRIC_SERVICE);
+                return bm != null && bm.canAuthenticate() == BiometricManager.BIOMETRIC_SUCCESS;
+            }
+            return getPackageManager().hasSystemFeature("android.hardware.fingerprint");
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private SecretKey bioKey(boolean create) throws Exception {
+        KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
+        ks.load(null);
+        if (create) {
+            if (ks.containsAlias(BIO_ALIAS)) ks.deleteEntry(BIO_ALIAS);
+            KeyGenerator gen = KeyGenerator.getInstance(
+                    KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore");
+            gen.init(new KeyGenParameterSpec.Builder(BIO_ALIAS,
+                    KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT)
+                    .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                    .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                    .setKeySize(256)
+                    .setUserAuthenticationRequired(true)
+                    .setInvalidatedByBiometricEnrollment(true)
+                    .build());
+            return gen.generateKey();
+        }
+        return (SecretKey) ks.getKey(BIO_ALIAS, null);
+    }
+
+    private void enableBiometric() {
+        if (password == null) return;
+        try {
+            Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+            cipher.init(Cipher.ENCRYPT_MODE, bioKey(true));
+            promptBiometric(cipher, "Attiva sblocco biometrico",
+                    "Conferma con impronta o volto per proteggere la password", () -> {
+                        try {
+                            byte[] ct = cipher.doFinal(new String(password)
+                                    .getBytes(StandardCharsets.UTF_8));
+                            prefs().edit()
+                                    .putString("bio_ct", Base64.encodeToString(ct, Base64.NO_WRAP))
+                                    .putString("bio_iv", Base64.encodeToString(
+                                            cipher.getIV(), Base64.NO_WRAP))
+                                    .apply();
+                            toast("Sblocco biometrico attivo");
+                            showList();
+                        } catch (Exception e) {
+                            toast("Attivazione biometria fallita");
+                        }
+                    });
+        } catch (Exception e) {
+            toast("Biometria non disponibile su questo telefono");
+        }
+    }
+
+    private void unlockWithBiometric() {
+        if (!biometricEnabled() || !biometricAvailable() || biometricShowing) return;
+        try {
+            byte[] iv = Base64.decode(prefs().getString("bio_iv", ""), Base64.DEFAULT);
+            Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+            cipher.init(Cipher.DECRYPT_MODE, bioKey(false), new GCMParameterSpec(128, iv));
+            promptBiometric(cipher, "Sblocca NexiCarte",
+                    "Usa impronta o volto, oppure annulla e scrivi la password", () -> {
+                        try {
+                            byte[] ct = Base64.decode(
+                                    prefs().getString("bio_ct", ""), Base64.DEFAULT);
+                            String pw = new String(cipher.doFinal(ct), StandardCharsets.UTF_8);
+                            unlock(pw.toCharArray());
+                        } catch (Exception e) {
+                            toast("Sblocco biometrico fallito: usa la password");
+                        }
+                    });
+        } catch (Exception e) {
+            // chiave invalidata (nuova impronta registrata) o biometria assente
+            disableBiometric();
+            toast("Biometria da riattivare: sblocca con la password");
+            showLock(false);
+        }
+    }
+
+    private void promptBiometric(Cipher cipher, String title, String subtitle, Runnable onOk) {
+        if (Build.VERSION.SDK_INT < 28) { toast("Biometria non supportata"); return; }
+        biometricShowing = true;
+        BiometricPrompt prompt = new BiometricPrompt.Builder(this)
+                .setTitle(title)
+                .setSubtitle(subtitle)
+                .setNegativeButton("Annulla", getMainExecutor(),
+                        (dialog, which) -> biometricShowing = false)
+                .build();
+        prompt.authenticate(new BiometricPrompt.CryptoObject(cipher),
+                new CancellationSignal(), getMainExecutor(),
+                new BiometricPrompt.AuthenticationCallback() {
+                    @Override
+                    public void onAuthenticationSucceeded(
+                            BiometricPrompt.AuthenticationResult result) {
+                        biometricShowing = false;
+                        onOk.run();
+                    }
+
+                    @Override
+                    public void onAuthenticationError(int code, CharSequence msg) {
+                        biometricShowing = false;
+                        if (code != BiometricPrompt.BIOMETRIC_ERROR_USER_CANCELED
+                                && code != 13 /* pulsante negativo */) {
+                            toast("Biometria: " + msg);
+                        }
+                    }
+                });
+    }
+
+    private void disableBiometric() {
+        prefs().edit().remove("bio_ct").remove("bio_iv").apply();
+        try {
+            KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
+            ks.load(null);
+            if (ks.containsAlias(BIO_ALIAS)) ks.deleteEntry(BIO_ALIAS);
+        } catch (Exception ignored) {}
+    }
+
+    // ---------- formattazione ----------
+    private String maskNumber(String number) {
+        String digits = number == null ? "" : number.replaceAll("[^0-9A-Za-z]", "");
+        if (digits.length() <= 4) return digits.isEmpty() ? "••••" : "•••• " + digits;
+        return "•••• •••• •••• " + digits.substring(digits.length() - 4);
+    }
+
+    private String groupNumber(String number) {
+        String d = number == null ? "" : number.replaceAll("\\s+", "");
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < d.length(); i++) {
+            if (i > 0 && i % 4 == 0) sb.append(' ');
+            sb.append(d.charAt(i));
+        }
+        return sb.toString();
+    }
+
+    private String typeLabel(String type) {
+        if ("health".equals(type)) return "🏥 Sanitaria";
+        if ("payment".equals(type)) return "💳 Pagamento";
+        return "🪪 Altro";
+    }
+
+    private int indexOf(String[] arr, String value) {
+        for (int i = 0; i < arr.length; i++) if (arr[i].equals(value)) return i;
+        return -1;
+    }
+
+    private int parseColor(String hex, int fallback) {
+        try { return Color.parseColor(hex); } catch (Exception e) { return fallback; }
+    }
+
+    private int darken(int color) {
+        return Color.rgb((int) (Color.red(color) * 0.55f),
+                (int) (Color.green(color) * 0.55f),
+                (int) (Color.blue(color) * 0.55f));
+    }
+}

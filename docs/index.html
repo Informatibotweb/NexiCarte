@@ -1,0 +1,1142 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<title>NexiCarte — le tue carte, cifrate sul dispositivo</title>
+<style>
+:root{
+  --violet:#7c3aed; --cyan:#06b6d4; --ink:#1e1b4b; --muted:#5b5675;
+  --glass:rgba(255,255,255,.58); --glass-strong:rgba(255,255,255,.78);
+  --border:rgba(255,255,255,.75); --shadow:0 18px 50px rgba(76,29,149,.18);
+  --danger:#dc2626; --ok:#059669; --warn:#b45309; --radius:24px;
+}
+*{box-sizing:border-box}
+html{-webkit-text-size-adjust:100%}
+body{
+  margin:0; min-height:100dvh; color:var(--ink);
+  font-family:system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;
+  background:
+    radial-gradient(60rem 40rem at -10% -10%, rgba(167,139,250,.55), transparent 60%),
+    radial-gradient(55rem 38rem at 110% 0%, rgba(103,232,249,.55), transparent 60%),
+    radial-gradient(45rem 34rem at 50% 115%, rgba(249,168,212,.45), transparent 60%),
+    linear-gradient(160deg,#eef2ff 0%,#ecfeff 55%,#fdf4ff 100%);
+  background-attachment:fixed;
+}
+.wrap{max-width:980px;margin:0 auto;padding:20px 16px 64px}
+.glass{
+  background:var(--glass); border:1px solid var(--border); border-radius:var(--radius);
+  box-shadow:var(--shadow), inset 0 1px 0 rgba(255,255,255,.9);
+  backdrop-filter:blur(18px) saturate(160%); -webkit-backdrop-filter:blur(18px) saturate(160%);
+}
+header.top{display:flex;align-items:center;gap:14px;padding:16px 20px;margin-bottom:18px}
+.logo{flex:0 0 auto;width:56px;height:56px}
+header.top h1{margin:0;font-size:1.65rem;letter-spacing:-.02em}
+header.top p{margin:2px 0 0;color:var(--muted);font-size:.95rem}
+.spacer{flex:1}
+h2{margin:0 0 8px;font-size:1.3rem;letter-spacing:-.01em}
+h3{margin:0 0 6px;font-size:1.05rem}
+p{line-height:1.5}
+.muted{color:var(--muted)} .small{font-size:.88rem}
+button,.btn{
+  font:inherit;cursor:pointer;border-radius:999px;border:1px solid var(--border);
+  padding:10px 18px;background:var(--glass-strong);color:var(--ink);font-weight:600;
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.95),0 6px 18px rgba(76,29,149,.12);
+  transition:transform .12s ease, box-shadow .12s ease;
+}
+button:hover,.btn:hover{transform:translateY(-1px)}
+button:active{transform:translateY(0)}
+button:disabled{opacity:.55;cursor:not-allowed;transform:none}
+button.primary,.btn.primary{
+  background:linear-gradient(120deg,var(--violet),var(--cyan));color:#fff;border-color:transparent;
+}
+button.danger{background:rgba(254,226,226,.85);color:var(--danger)}
+button.ghost{background:transparent;box-shadow:none}
+:focus-visible{outline:3px solid rgba(6,182,212,.65);outline-offset:2px}
+label{display:block;font-weight:600;margin:14px 0 6px}
+input[type=text],input[type=password],input[type=tel],select,textarea{
+  width:100%;font:inherit;color:var(--ink);padding:12px 14px;border-radius:14px;
+  border:1px solid rgba(124,58,237,.28);background:rgba(255,255,255,.82);
+}
+textarea{min-height:76px;resize:vertical}
+input[type=file]{font:inherit;max-width:100%}
+.panel{padding:24px;margin-bottom:18px}
+.notice{border-radius:16px;padding:13px 16px;margin:14px 0;line-height:1.5;font-size:.95rem}
+.notice.warn{background:rgba(254,243,199,.8);border:1px solid rgba(217,119,6,.4)}
+.notice.danger{background:rgba(254,226,226,.85);border:1px solid rgba(220,38,38,.4)}
+.notice.info{background:rgba(224,242,254,.8);border:1px solid rgba(6,182,212,.4)}
+.notice.ok{background:rgba(209,250,229,.85);border:1px solid rgba(5,150,105,.4)}
+.error{color:var(--danger);font-weight:600;min-height:1.4em;margin-top:10px}
+.meter{height:10px;border-radius:999px;background:rgba(30,27,75,.12);overflow:hidden;margin-top:8px}
+.meter>div{height:100%;width:0;border-radius:999px;transition:width .25s ease,background .25s ease}
+.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+.row.end{justify-content:flex-end}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:0 16px}
+@media(max-width:640px){.grid2{grid-template-columns:1fr}}
+.toolbar{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:16px}
+.toolbar .search{flex:1 1 220px}
+.chips{display:flex;gap:8px;flex-wrap:wrap}
+.chip{padding:8px 14px;font-size:.92rem}
+.chip[aria-pressed=true]{background:linear-gradient(120deg,var(--violet),var(--cyan));color:#fff;border-color:transparent}
+.cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:16px}
+.card{
+  text-align:left;width:100%;padding:0;overflow:hidden;border-radius:var(--radius);font-weight:400;
+}
+.card .band{height:86px;padding:16px 18px;color:#fff;position:relative;overflow:hidden}
+.card .band::after{content:"";position:absolute;inset:0;
+  background:linear-gradient(115deg,rgba(255,255,255,.38),transparent 45%,rgba(255,255,255,.14) 75%,transparent)}
+.card .band .kind{font-size:.8rem;font-weight:700;letter-spacing:.08em;text-transform:uppercase;opacity:.92;position:relative;z-index:1}
+.card .band .title{font-size:1.2rem;font-weight:750;margin-top:4px;position:relative;z-index:1;overflow-wrap:anywhere}
+.card .body{padding:14px 18px 18px;background:var(--glass-strong)}
+.card .num{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:1.05rem;letter-spacing:.06em}
+.card .meta{color:var(--muted);font-size:.9rem;margin-top:5px;overflow-wrap:anywhere}
+.empty{text-align:center;padding:44px 20px}
+dialog{
+  border:1px solid var(--border);border-radius:26px;padding:0;max-width:min(680px,94vw);width:680px;
+  background:rgba(248,250,255,.92);color:var(--ink);box-shadow:var(--shadow);
+  backdrop-filter:blur(22px) saturate(160%);-webkit-backdrop-filter:blur(22px) saturate(160%);
+}
+dialog::backdrop{background:rgba(30,27,75,.35);backdrop-filter:blur(4px)}
+.dlg{padding:24px;max-height:88dvh;overflow:auto}
+.dlg-head{display:flex;align-items:flex-start;gap:12px;margin-bottom:6px}
+.dlg-head h2{flex:1;overflow-wrap:anywhere}
+.kv{display:grid;grid-template-columns:150px 1fr;gap:8px 14px;margin:16px 0}
+.kv dt{color:var(--muted);font-weight:600}
+.kv dd{margin:0;overflow-wrap:anywhere}
+.mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;letter-spacing:.04em}
+.photos{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin:14px 0}
+@media(max-width:640px){.photos{grid-template-columns:1fr}}
+.photos figure{margin:0}
+.photos img,.photo-preview{width:100%;border-radius:16px;border:1px solid var(--border);display:block}
+.photos figcaption{color:var(--muted);font-size:.88rem;margin-top:6px;text-align:center}
+.barcode-box{background:#fff;border-radius:18px;padding:18px;text-align:center;margin:14px 0;border:1px solid rgba(30,27,75,.1)}
+.barcode-box svg,.barcode-box canvas{max-width:100%;height:auto}
+.countdown{font-weight:700;color:var(--warn)}
+.swatches{display:flex;gap:10px;flex-wrap:wrap;margin-top:6px}
+.swatch{width:42px;height:42px;border-radius:14px;padding:0;border:2px solid rgba(255,255,255,.9)}
+.swatch[aria-pressed=true]{outline:3px solid var(--cyan);outline-offset:2px}
+video.scan{width:100%;border-radius:18px;background:#111827;aspect-ratio:4/3;object-fit:cover}
+footer{color:var(--muted);font-size:.88rem;text-align:center;margin-top:26px;line-height:1.6}
+[hidden]{display:none!important}
+.lock-state{font-size:.88rem;color:var(--muted);white-space:nowrap}
+@media(max-width:640px){header.top{flex-wrap:wrap}.lock-state{white-space:normal}}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="top glass">
+    <!-- Logo NexiCarte: carta con croce sanitaria e onde contactless, gradiente violetto/ciano su fondo chiaro -->
+    <svg class="logo" viewBox="0 0 96 96" role="img" aria-label="Logo NexiCarte">
+      <defs>
+        <linearGradient id="ncg" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0" stop-color="#7c3aed"/><stop offset="1" stop-color="#06b6d4"/>
+        </linearGradient>
+      </defs>
+      <rect x="6" y="18" width="84" height="60" rx="14" fill="url(#ncg)"/>
+      <rect x="6" y="18" width="84" height="60" rx="14" fill="none" stroke="rgba(255,255,255,.65)" stroke-width="2"/>
+      <path d="M6 32 Q48 20 90 32 L90 18 Q90 18 76 18 L20 18 Q6 18 6 32 Z" fill="rgba(255,255,255,.28)"/>
+      <rect x="16" y="42" width="20" height="15" rx="4" fill="rgba(255,255,255,.9)"/>
+      <path d="M26 45v9M21.5 49.5h9" stroke="#7c3aed" stroke-width="3.4" stroke-linecap="round"/>
+      <path d="M58 44a10 10 0 0 1 0 14M66 39a17 17 0 0 1 0 24M74 34a24 24 0 0 1 0 34"
+            fill="none" stroke="#ffffff" stroke-width="4" stroke-linecap="round"/>
+      <rect x="16" y="66" width="34" height="5" rx="2.5" fill="rgba(255,255,255,.85)"/>
+    </svg>
+    <div>
+      <h1>NexiCarte</h1>
+      <p>Carta sanitaria e carte di pagamento, cifrate solo su questo dispositivo.</p>
+    </div>
+    <div class="spacer"></div>
+    <span class="lock-state" id="lockState" hidden></span>
+    <button type="button" id="lockBtn" hidden>🔒 Blocca</button>
+  </header>
+
+  <!-- ============ VISTA ACCESSO ============ -->
+  <main id="authView">
+    <section class="panel glass" id="createPanel" hidden>
+      <h2>Crea il tuo archivio cifrato</h2>
+      <p>Scegli una password forte: con lei NexiCarte cifra le carte <strong>solo su questo
+      dispositivo</strong> (AES-256-GCM, chiave derivata con PBKDF2-SHA256, 600.000 iterazioni).
+      Nessun dato viene inviato a un server: non esiste nessun server.</p>
+      <div class="notice danger"><strong>Se perdi la password, i dati sono irrecuperabili.</strong>
+      Nessuno — nemmeno Nexiquar — può recuperarli o reimpostare la password. Conserva anche un
+      export cifrato (.nexicarte.json) in un posto sicuro.</div>
+      <form id="createForm" autocomplete="off">
+        <label for="newPw">Nuova password (minimo 10 caratteri)</label>
+        <input type="password" id="newPw" autocomplete="new-password" required minlength="10">
+        <div class="meter" aria-hidden="true"><div id="newPwMeter"></div></div>
+        <p class="small muted" id="newPwHint">Usa una frase lunga con maiuscole, numeri e simboli.</p>
+        <label for="newPw2">Ripeti la password</label>
+        <input type="password" id="newPw2" autocomplete="new-password" required minlength="10">
+        <p class="error" id="createError" role="alert"></p>
+        <div class="row end"><button type="submit" class="primary" id="createBtn">Crea archivio cifrato</button></div>
+      </form>
+    </section>
+
+    <section class="panel glass" id="unlockPanel" hidden>
+      <h2>Sblocca NexiCarte</h2>
+      <p class="muted">Inserisci la password per decifrare le carte su questo dispositivo.
+      L'archivio si blocca da solo dopo 2 minuti di inattività.</p>
+      <form id="unlockForm" autocomplete="off">
+        <label for="unlockPw">Password</label>
+        <input type="password" id="unlockPw" autocomplete="current-password" required>
+        <p class="error" id="unlockError" role="alert"></p>
+        <div class="row end"><button type="submit" class="primary" id="unlockBtn">Sblocca</button></div>
+      </form>
+      <div class="notice warn">Password dimenticata? Non è recuperabile: l'unica via è importare
+      un export cifrato di cui ricordi la password, oppure cancellare l'archivio e ricominciare
+      (le carte salvate andranno perse).</div>
+      <div class="row">
+        <button type="button" id="wipeBtn" class="danger">Cancella archivio e ricomincia</button>
+      </div>
+    </section>
+
+    <section class="panel glass">
+      <h3>Hai un export cifrato?</h3>
+      <p class="muted small">Importa un file <span class="mono">.nexicarte.json</span> creato da
+      NexiCarte (web o Android): sostituirà l'archivio presente su questo dispositivo e ti verrà
+      chiesta la password di quel file.</p>
+      <div class="row">
+        <input type="file" id="importFileAuth" accept=".json,application/json" aria-label="File di importazione">
+      </div>
+      <p class="error" id="importErrorAuth" role="alert"></p>
+    </section>
+
+    <section class="panel glass" id="securityPanel">
+      <h3>Avvisi di sicurezza</h3>
+      <ul>
+        <li><strong>Solo locale:</strong> le carte restano cifrate in questo browser (localStorage).
+        Nessun server, nessun account, nessuna sincronizzazione.</li>
+        <li><strong>Non sostituisce il wallet della banca né l'NFC:</strong> NexiCarte mostra numeri
+        e codici a barre, ma non può pagare contactless né sostituire la carta fisica dove è richiesta.</li>
+        <li><strong>La sicurezza dipende dalla tua password e dal dispositivo:</strong> chi ha il
+        dispositivo sbloccato e la password può leggere le carte. Usa un blocco schermo serio e una
+        password lunga e unica.</li>
+        <li><strong>Non salvare mai il CVV</strong> (il codice di sicurezza sul retro della carta):
+        NexiCarte non ha un campo per il CVV, e non va scritto nemmeno nelle note.</li>
+      </ul>
+    </section>
+  </main>
+
+  <!-- ============ VISTA APP ============ -->
+  <main id="appView" hidden>
+    <div class="toolbar">
+      <input type="text" class="search" id="searchInput" placeholder="Cerca per titolo, intestatario o ultime cifre…"
+             aria-label="Cerca carte" autocomplete="off">
+      <div class="chips" role="group" aria-label="Filtra per tipo">
+        <button type="button" class="chip" data-filter="all" aria-pressed="true">Tutte</button>
+        <button type="button" class="chip" data-filter="health" aria-pressed="false">Sanitarie</button>
+        <button type="button" class="chip" data-filter="payment" aria-pressed="false">Pagamento</button>
+        <button type="button" class="chip" data-filter="other" aria-pressed="false">Altre</button>
+      </div>
+      <button type="button" class="primary" id="addBtn">＋ Aggiungi carta</button>
+    </div>
+
+    <div class="notice warn"><strong>Non salvare mai il CVV</strong> in NexiCarte, nemmeno nelle note
+    o nelle foto del retro se lo si legge: coprilo prima di fotografare la carta.</div>
+
+    <section id="cardList" class="cards" aria-live="polite"></section>
+    <section id="emptyState" class="panel glass empty" hidden>
+      <h2>Nessuna carta</h2>
+      <p class="muted">Aggiungi la carta sanitaria o una carta di pagamento: resterà cifrata
+      su questo dispositivo.</p>
+      <button type="button" class="primary" id="addBtnEmpty">＋ Aggiungi la prima carta</button>
+    </section>
+
+    <section class="panel glass" style="margin-top:18px">
+      <h2>Archivio e sicurezza</h2>
+      <p class="muted small">Export e import usano lo stesso file cifrato
+      <span class="mono">.nexicarte.json</span> dell'app Android: il file è inutile senza la password,
+      ma trattalo comunque come un documento riservato. NexiCarte non sostituisce il wallet bancario
+      né l'NFC e non invia nulla a server: la sicurezza dipende dalla password e dal dispositivo.</p>
+      <div class="row">
+        <button type="button" id="exportBtn">⬇ Esporta archivio cifrato</button>
+        <label class="btn" for="importFileApp" style="margin:0">⬆ Importa archivio cifrato</label>
+        <input type="file" id="importFileApp" accept=".json,application/json" hidden>
+        <button type="button" id="changePwToggle">Cambia password</button>
+      </div>
+      <p class="error" id="archiveError" role="alert"></p>
+      <p class="notice ok" id="archiveOk" hidden></p>
+
+      <form id="changePwForm" autocomplete="off" hidden>
+        <h3 style="margin-top:18px">Cambia password</h3>
+        <label for="curPw">Password attuale</label>
+        <input type="password" id="curPw" autocomplete="current-password" required>
+        <label for="chgPw">Nuova password (minimo 10 caratteri)</label>
+        <input type="password" id="chgPw" autocomplete="new-password" required minlength="10">
+        <div class="meter" aria-hidden="true"><div id="chgPwMeter"></div></div>
+        <p class="small muted" id="chgPwHint">Se la perdi, i dati sono irrecuperabili.</p>
+        <label for="chgPw2">Ripeti la nuova password</label>
+        <input type="password" id="chgPw2" autocomplete="new-password" required minlength="10">
+        <p class="error" id="changePwError" role="alert"></p>
+        <div class="row end">
+          <button type="button" id="changePwCancel">Annulla</button>
+          <button type="submit" class="primary" id="changePwBtn">Cambia password</button>
+        </div>
+      </form>
+    </section>
+  </main>
+
+  <footer>NexiCarte · Nexiquar — dati solo su questo dispositivo, cifrati con la tua password.<br>
+  Barcode: JsBarcode e qrcode-generator (licenze MIT in <span class="mono">vendor/</span>), nessuna libreria da CDN.</footer>
+</div>
+
+<!-- ============ DETTAGLIO ============ -->
+<dialog id="detailDlg" aria-labelledby="detailTitle">
+  <div class="dlg">
+    <div class="dlg-head">
+      <h2 id="detailTitle"></h2>
+      <button type="button" class="ghost" data-close aria-label="Chiudi">✕</button>
+    </div>
+    <p class="muted small" id="detailKind"></p>
+    <dl class="kv">
+      <dt>Intestatario</dt><dd id="detailHolder">—</dd>
+      <dt>Numero</dt><dd class="mono" id="detailNumber">—</dd>
+      <dt>Scadenza</dt><dd id="detailExpiry">—</dd>
+      <dt>Note</dt><dd id="detailNotes">—</dd>
+    </dl>
+    <div class="notice warn"><strong>Non salvare mai il CVV.</strong> Se compare in una foto del retro, elimina la foto e rifalla coprendolo.</div>
+    <div class="row">
+      <button type="button" class="primary" id="revealBtn">👁 Mostra numero e codice (15 s)</button>
+      <span class="countdown" id="revealCountdown" hidden></span>
+    </div>
+    <div id="barcodeArea" hidden>
+      <div class="barcode-box" id="barcodeBox"></div>
+      <p class="small muted" id="barcodeCaption" style="text-align:center"></p>
+    </div>
+    <div class="photos" id="detailPhotos"></div>
+    <div class="row end" style="margin-top:16px">
+      <button type="button" class="danger" id="deleteBtn">Elimina</button>
+      <button type="button" id="editBtn">Modifica</button>
+      <button type="button" data-close>Chiudi</button>
+    </div>
+  </div>
+</dialog>
+
+<!-- ============ FORM CARTA ============ -->
+<dialog id="formDlg" aria-labelledby="formTitle">
+  <div class="dlg">
+    <div class="dlg-head">
+      <h2 id="formTitle">Aggiungi carta</h2>
+      <button type="button" class="ghost" data-close aria-label="Chiudi">✕</button>
+    </div>
+    <form id="cardForm" autocomplete="off">
+      <div class="grid2">
+        <div>
+          <label for="fType">Tipo</label>
+          <select id="fType">
+            <option value="health">Carta sanitaria</option>
+            <option value="payment">Carta di pagamento</option>
+            <option value="other">Altra carta</option>
+          </select>
+        </div>
+        <div>
+          <label for="fTitle">Titolo *</label>
+          <input type="text" id="fTitle" required maxlength="80" placeholder="Es. Carta sanitaria, Bancomat…">
+        </div>
+        <div>
+          <label for="fHolder">Intestatario</label>
+          <input type="text" id="fHolder" maxlength="80" placeholder="Nome e cognome">
+        </div>
+        <div>
+          <label for="fExpiry">Scadenza</label>
+          <input type="text" id="fExpiry" maxlength="10" inputmode="numeric" placeholder="MM/AAAA">
+        </div>
+      </div>
+      <label for="fNumber">Numero carta</label>
+      <input type="text" id="fNumber" maxlength="34" inputmode="numeric" autocomplete="off"
+             placeholder="Es. codice fiscale / numero tessera o numero carta">
+      <div class="notice danger"><strong>Non salvare mai il CVV</strong> (il codice di sicurezza di
+      3–4 cifre sul retro): non inserirlo nel numero, nelle note o nelle foto.</div>
+      <div class="grid2">
+        <div>
+          <label for="fBarcodeValue">Valore codice a barre / QR</label>
+          <input type="text" id="fBarcodeValue" maxlength="512" autocomplete="off"
+                 placeholder="Valore da mostrare alla cassa / in farmacia">
+        </div>
+        <div>
+          <label for="fBarcodeFormat">Formato codice</label>
+          <select id="fBarcodeFormat">
+            <option value="">Nessun codice</option>
+            <option value="CODE128">Code 128</option>
+            <option value="EAN13">EAN-13</option>
+            <option value="QR">QR</option>
+          </select>
+        </div>
+      </div>
+      <div class="row" style="margin-top:10px">
+        <button type="button" id="scanBtn">📷 Scansiona con la fotocamera</button>
+        <span class="small muted" id="scanHint"></span>
+      </div>
+      <label for="fNotes">Note</label>
+      <textarea id="fNotes" maxlength="1000" placeholder="Note libere — mai il CVV, mai PIN o password."></textarea>
+      <label>Colore carta</label>
+      <div class="swatches" id="swatches" role="group" aria-label="Colore carta"></div>
+      <div class="grid2">
+        <div>
+          <label for="fFront">Foto fronte</label>
+          <input type="file" id="fFront" accept="image/*">
+          <img class="photo-preview" id="frontPreview" alt="Anteprima foto fronte" hidden>
+          <div class="row" style="margin-top:8px"><button type="button" id="frontRemove" hidden>Rimuovi foto fronte</button></div>
+        </div>
+        <div>
+          <label for="fBack">Foto retro (copri il CVV prima di fotografarla)</label>
+          <input type="file" id="fBack" accept="image/*">
+          <img class="photo-preview" id="backPreview" alt="Anteprima foto retro" hidden>
+          <div class="row" style="margin-top:8px"><button type="button" id="backRemove" hidden>Rimuovi foto retro</button></div>
+        </div>
+      </div>
+      <p class="small muted">Le foto vengono ridimensionate (max 1200 px, JPEG) e cifrate insieme
+      alle carte, solo su questo dispositivo.</p>
+      <p class="error" id="formError" role="alert"></p>
+      <div class="row end">
+        <button type="button" data-close>Annulla</button>
+        <button type="submit" class="primary" id="saveCardBtn">Salva carta cifrata</button>
+      </div>
+    </form>
+  </div>
+</dialog>
+
+<!-- ============ SCANNER ============ -->
+<dialog id="scanDlg" aria-labelledby="scanTitle">
+  <div class="dlg">
+    <div class="dlg-head">
+      <h2 id="scanTitle">Scansiona il codice</h2>
+      <button type="button" class="ghost" data-close aria-label="Chiudi">✕</button>
+    </div>
+    <video class="scan" id="scanVideo" playsinline muted></video>
+    <p class="muted small" id="scanStatus">Inquadra il codice a barre o il QR della carta.</p>
+    <div class="row end"><button type="button" data-close>Annulla</button></div>
+  </div>
+</dialog>
+
+<script src="vendor/JsBarcode.all.min.js"></script>
+<script src="vendor/qrcode.min.js"></script>
+<script>
+"use strict";
+/* NexiCarte web — archivio cifrato solo locale.
+   Formato vault CONDIVISO con Android (non cambiare):
+   {app:"NexiCarte",v:1,kdf:"PBKDF2-SHA256",iter:600000,salt:b64(16B),iv:b64(12B),ct:b64}
+   ct = AES-256-GCM(chiave PBKDF2-SHA256(password,salt,iter,256bit), iv, JSON UTF-8 {cards:[...]})
+   In localStorage va SOLO questo JSON cifrato, mai dati in chiaro. */
+const LS_KEY = "nexicarte.vault.v1";
+const ITER = 600000;
+const AUTO_LOCK_MS = 2 * 60 * 1000;
+const REVEAL_MS = 15 * 1000;
+const $ = (id) => document.getElementById(id);
+const enc = new TextEncoder();
+const dec = new TextDecoder();
+
+let vaultMeta = null;   // {salt:Uint8Array, iter:number} dell'archivio sbloccato
+let vaultKey = null;    // CryptoKey AES-GCM, solo in memoria
+let cards = [];         // carte decifrate, solo in memoria
+let filter = "all";
+let detailId = null;
+let editingId = null;
+let formColor = "#7c3aed";
+let formFront = "";
+let formBack = "";
+let revealTimer = null;
+let revealTick = null;
+let lastActivity = Date.now();
+let lockTick = null;
+let scanStream = null;
+let scanLoop = null;
+
+const KIND_LABEL = { health: "Carta sanitaria", payment: "Carta di pagamento", other: "Altra carta" };
+const KIND_ICON = { health: "✚", payment: "▭", other: "◆" };
+const SWATCHES = ["#7c3aed", "#06b6d4", "#059669", "#2563eb", "#db2777", "#ea580c", "#0f766e", "#9333ea"];
+
+/* ---------- base64 ---------- */
+function b64encode(bytes) {
+  let s = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+  }
+  return btoa(s);
+}
+function b64decode(str) {
+  const bin = atob(str);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+/* ---------- crypto (WebCrypto) ---------- */
+async function deriveKey(password, salt, iter) {
+  const material = await crypto.subtle.importKey("raw", enc.encode(password), "PBKDF2", false, ["deriveKey"]);
+  return crypto.subtle.deriveKey(
+    { name: "PBKDF2", hash: "SHA-256", salt: salt, iterations: iter },
+    material,
+    { name: "AES-GCM", length: 256 },
+    false,
+    ["encrypt", "decrypt"]
+  );
+}
+async function encryptVault(key, salt, iter, cardsArr) {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const plaintext = enc.encode(JSON.stringify({ cards: cardsArr }));
+  const ct = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv: iv }, key, plaintext));
+  return {
+    app: "NexiCarte", v: 1, kdf: "PBKDF2-SHA256", iter: iter,
+    salt: b64encode(salt), iv: b64encode(iv), ct: b64encode(ct)
+  };
+}
+async function decryptVault(password, vault) {
+  const salt = b64decode(vault.salt);
+  const key = await deriveKey(password, salt, vault.iter);
+  const pt = await crypto.subtle.decrypt(
+    { name: "AES-GCM", iv: b64decode(vault.iv) }, key, b64decode(vault.ct));
+  const data = JSON.parse(dec.decode(pt));
+  if (!data || !Array.isArray(data.cards)) throw new Error("formato");
+  return { key: key, salt: salt, iter: vault.iter, cards: data.cards.map(normalizeCard) };
+}
+function normalizeCard(c) {
+  c = c || {};
+  const type = ["health", "payment", "other"].includes(c.type) ? c.type : "other";
+  const fmt = ["CODE128", "EAN13", "QR"].includes(c.barcodeFormat) ? c.barcodeFormat : "";
+  const str = (v, max) => (typeof v === "string" ? v.slice(0, max) : "");
+  return {
+    id: str(c.id, 64) || newId(),
+    type: type,
+    title: str(c.title, 80),
+    holder: str(c.holder, 80),
+    number: str(c.number, 34),
+    expiry: str(c.expiry, 10),
+    notes: str(c.notes, 1000),
+    barcodeValue: str(c.barcodeValue, 512),
+    barcodeFormat: fmt,
+    frontPhoto: /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(c.frontPhoto || "") ? c.frontPhoto : "",
+    backPhoto: /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(c.backPhoto || "") ? c.backPhoto : "",
+    color: /^#[0-9a-fA-F]{6}$/.test(c.color || "") ? c.color : "#7c3aed",
+    created: typeof c.created === "number" ? c.created : Date.now()
+  };
+}
+function newId() {
+  const b = crypto.getRandomValues(new Uint8Array(16));
+  return Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
+}
+function validateVaultObject(v) {
+  if (!v || typeof v !== "object") return "Il file non è un archivio NexiCarte.";
+  if (v.app !== "NexiCarte" || v.v !== 1 || v.kdf !== "PBKDF2-SHA256") return "Formato archivio non riconosciuto.";
+  if (!Number.isInteger(v.iter) || v.iter < 100000 || v.iter > 2000000) return "Parametri di cifratura non validi.";
+  try {
+    if (b64decode(v.salt).length !== 16) return "Sale di cifratura non valido.";
+    if (b64decode(v.iv).length !== 12) return "Vettore di inizializzazione non valido.";
+    if (b64decode(v.ct).length < 17) return "Contenuto cifrato non valido.";
+  } catch (e) { return "Il file è danneggiato (base64 non valido)."; }
+  return "";
+}
+function readStoredVault() {
+  const raw = localStorage.getItem(LS_KEY);
+  if (!raw) return null;
+  try {
+    const v = JSON.parse(raw);
+    return validateVaultObject(v) ? null : v;
+  } catch (e) { return null; }
+}
+async function persist() {
+  const vault = await encryptVault(vaultKey, vaultMeta.salt, ITER, cards);
+  localStorage.setItem(LS_KEY, JSON.stringify(vault));
+  vaultMeta.iter = ITER;
+}
+
+/* ---------- utilità UI ---------- */
+function esc(s) {
+  return String(s).replace(/[&<>"']/g, (ch) =>
+    ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
+}
+function maskedNumber(number) {
+  const clean = String(number || "").replace(/\s+/g, "");
+  if (!clean) return "Numero non inserito";
+  if (clean.length <= 4) return "••••";
+  return "•••• " + clean.slice(-4);
+}
+function passwordScore(pw) {
+  let score = 0;
+  if (pw.length >= 10) score++;
+  if (pw.length >= 14) score++;
+  if (pw.length >= 20) score++;
+  if (/[a-z]/.test(pw) && /[A-Z]/.test(pw)) score++;
+  if (/\d/.test(pw)) score++;
+  if (/[^A-Za-z0-9]/.test(pw)) score++;
+  return Math.min(score, 6);
+}
+function bindMeter(inputId, meterId, hintId) {
+  const input = $(inputId), bar = $(meterId), hint = $(hintId);
+  const labels = ["Troppo corta: minimo 10 caratteri.", "Debole.", "Discreta.",
+    "Buona.", "Forte.", "Molto forte.", "Eccellente."];
+  const colors = ["#dc2626", "#dc2626", "#f59e0b", "#84cc16", "#059669", "#059669", "#06b6d4"];
+  input.addEventListener("input", () => {
+    const pw = input.value;
+    const score = pw.length < 10 ? 0 : passwordScore(pw);
+    bar.style.width = (score / 6 * 100) + "%";
+    bar.style.background = colors[score];
+    hint.textContent = pw ? labels[score] + " Se la perdi, i dati sono irrecuperabili."
+                          : "Usa una frase lunga con maiuscole, numeri e simboli.";
+  });
+}
+function setBusy(btn, busy, label) {
+  btn.disabled = busy;
+  if (label) btn.textContent = label;
+}
+
+/* ---------- blocco / sblocco ---------- */
+function showAuth() {
+  const has = !!localStorage.getItem(LS_KEY);
+  $("authView").hidden = false;
+  $("appView").hidden = true;
+  $("createPanel").hidden = has;
+  $("unlockPanel").hidden = !has;
+  $("lockBtn").hidden = true;
+  $("lockState").hidden = true;
+  setTimeout(() => { const el = has ? $("unlockPw") : $("newPw"); if (el) el.focus(); }, 50);
+}
+function showApp() {
+  $("authView").hidden = true;
+  $("appView").hidden = false;
+  $("lockBtn").hidden = false;
+  $("lockState").hidden = false;
+  renderList();
+  touchActivity();
+}
+function lock() {
+  stopScan();
+  hideReveal();
+  vaultKey = null;
+  vaultMeta = null;
+  cards = [];
+  detailId = null;
+  editingId = null;
+  formFront = ""; formBack = "";
+  $("cardList").innerHTML = "";
+  $("searchInput").value = "";
+  $("unlockPw").value = "";
+  $("curPw").value = ""; $("chgPw").value = ""; $("chgPw2").value = "";
+  $("changePwForm").hidden = true;
+  document.querySelectorAll("dialog[open]").forEach((d) => d.close());
+  if (lockTick) { clearInterval(lockTick); lockTick = null; }
+  showAuth();
+}
+function touchActivity() {
+  lastActivity = Date.now();
+  if (vaultKey && !lockTick) {
+    lockTick = setInterval(() => {
+      const left = AUTO_LOCK_MS - (Date.now() - lastActivity);
+      if (left <= 0) { lock(); return; }
+      const s = Math.ceil(left / 1000);
+      $("lockState").textContent = "Blocco automatico tra " + Math.floor(s / 60) + ":" +
+        String(s % 60).padStart(2, "0");
+    }, 500);
+  }
+}
+["pointerdown", "keydown", "touchstart"].forEach((ev) =>
+  document.addEventListener(ev, () => { if (vaultKey) touchActivity(); }, { passive: true }));
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden && vaultKey) lastActivity = Math.min(lastActivity, Date.now() - AUTO_LOCK_MS + 30000);
+});
+
+/* ---------- lista carte ---------- */
+function renderList() {
+  const q = $("searchInput").value.trim().toLowerCase();
+  const visible = cards.filter((c) => {
+    if (filter !== "all" && c.type !== filter) return false;
+    if (!q) return true;
+    return (c.title + " " + c.holder + " " + c.number.slice(-4)).toLowerCase().includes(q);
+  });
+  $("emptyState").hidden = cards.length !== 0;
+  $("cardList").innerHTML = visible.map((c) =>
+    '<button type="button" class="card glass" data-open="' + esc(c.id) + '">' +
+      '<span class="band" style="display:block;background:linear-gradient(120deg,' + esc(c.color) + ',#06b6d4)">' +
+        '<span class="kind">' + KIND_ICON[c.type] + " " + esc(KIND_LABEL[c.type]) + "</span>" +
+        '<span class="title" style="display:block">' + esc(c.title || "Senza titolo") + "</span>" +
+      "</span>" +
+      '<span class="body" style="display:block">' +
+        '<span class="num">' + esc(maskedNumber(c.number)) + "</span>" +
+        '<span class="meta" style="display:block">' +
+          esc([c.holder, c.expiry ? "Scad. " + c.expiry : ""].filter(Boolean).join(" · ") || "Tocca per i dettagli") +
+        "</span>" +
+      "</span>" +
+    "</button>"
+  ).join("") || (cards.length
+    ? '<p class="muted">Nessuna carta corrisponde alla ricerca.</p>' : "");
+  $("cardList").querySelectorAll("[data-open]").forEach((el) =>
+    el.addEventListener("click", () => openDetail(el.getAttribute("data-open"))));
+}
+
+/* ---------- dettaglio + reveal 15 s ---------- */
+function openDetail(id) {
+  const c = cards.find((x) => x.id === id);
+  if (!c) return;
+  detailId = id;
+  hideReveal();
+  $("detailTitle").textContent = c.title || "Senza titolo";
+  $("detailKind").textContent = KIND_ICON[c.type] + " " + KIND_LABEL[c.type];
+  $("detailHolder").textContent = c.holder || "—";
+  $("detailNumber").textContent = maskedNumber(c.number);
+  $("detailExpiry").textContent = c.expiry || "—";
+  $("detailNotes").textContent = c.notes || "—";
+  $("revealBtn").hidden = !(c.number || (c.barcodeValue && c.barcodeFormat));
+  const photos = [];
+  if (c.frontPhoto) photos.push({ src: c.frontPhoto, cap: "Fronte" });
+  if (c.backPhoto) photos.push({ src: c.backPhoto, cap: "Retro" });
+  $("detailPhotos").innerHTML = photos.map((p) =>
+    '<figure><img alt="Foto ' + esc(p.cap.toLowerCase()) + ' della carta" src="' + p.src + '">' +
+    "<figcaption>" + esc(p.cap) + "</figcaption></figure>").join("");
+  $("detailDlg").showModal();
+}
+function hideReveal() {
+  if (revealTimer) { clearTimeout(revealTimer); revealTimer = null; }
+  if (revealTick) { clearInterval(revealTick); revealTick = null; }
+  $("revealCountdown").hidden = true;
+  $("barcodeArea").hidden = true;
+  $("barcodeBox").innerHTML = "";
+  const c = cards.find((x) => x.id === detailId);
+  if (c) $("detailNumber").textContent = maskedNumber(c.number);
+}
+function reveal() {
+  const c = cards.find((x) => x.id === detailId);
+  if (!c) return;
+  touchActivity();
+  $("detailNumber").textContent = c.number || "—";
+  renderBarcode(c);
+  const until = Date.now() + REVEAL_MS;
+  $("revealCountdown").hidden = false;
+  const tick = () => {
+    const left = Math.max(0, Math.ceil((until - Date.now()) / 1000));
+    $("revealCountdown").textContent = "Visibile ancora per " + left + " s";
+  };
+  tick();
+  if (revealTick) clearInterval(revealTick);
+  revealTick = setInterval(tick, 250);
+  if (revealTimer) clearTimeout(revealTimer);
+  revealTimer = setTimeout(hideReveal, REVEAL_MS);
+}
+function renderBarcode(c) {
+  const box = $("barcodeBox"), cap = $("barcodeCaption");
+  box.innerHTML = ""; cap.textContent = "";
+  $("barcodeArea").hidden = true;
+  if (!c.barcodeValue || !c.barcodeFormat) return;
+  $("barcodeArea").hidden = false;
+  try {
+    if (c.barcodeFormat === "QR") {
+      if (typeof qrcode !== "function") throw new Error("libreria QR non caricata");
+      qrcode.stringToBytes = qrcode.stringToBytesFuncs["UTF-8"];
+      const qr = qrcode(0, "M");
+      qr.addData(c.barcodeValue);
+      qr.make();
+      const n = qr.getModuleCount(), scale = Math.max(4, Math.floor(320 / n)), quiet = 4;
+      const size = (n + quiet * 2) * scale;
+      const canvas = document.createElement("canvas");
+      canvas.width = size; canvas.height = size;
+      canvas.setAttribute("role", "img");
+      canvas.setAttribute("aria-label", "Codice QR della carta");
+      const ctx = canvas.getContext("2d");
+      ctx.fillStyle = "#ffffff"; ctx.fillRect(0, 0, size, size);
+      ctx.fillStyle = "#111827";
+      for (let r = 0; r < n; r++) for (let col = 0; col < n; col++) {
+        if (qr.isDark(r, col)) ctx.fillRect((col + quiet) * scale, (r + quiet) * scale, scale, scale);
+      }
+      box.appendChild(canvas);
+      cap.textContent = "QR · " + c.barcodeValue;
+    } else {
+      if (typeof JsBarcode !== "function") throw new Error("libreria barcode non caricata");
+      box.innerHTML = '<svg role="img" aria-label="Codice a barre della carta"></svg>';
+      const svg = box.querySelector("svg");
+      JsBarcode(svg, c.barcodeValue, {
+        format: c.barcodeFormat === "EAN13" ? "EAN13" : "CODE128",
+        displayValue: true, fontSize: 16, height: 90, margin: 12,
+        background: "#ffffff", lineColor: "#111827"
+      });
+      cap.textContent = (c.barcodeFormat === "EAN13" ? "EAN-13" : "Code 128") + " · " + c.barcodeValue;
+    }
+  } catch (e) {
+    box.innerHTML = "";
+    cap.textContent = "Impossibile generare il codice da questo valore" +
+      (c.barcodeFormat === "EAN13" ? " (per EAN-13 servono 12 o 13 cifre con cifra di controllo valida)." : ".") +
+      " Valore salvato: " + c.barcodeValue;
+  }
+}
+
+/* ---------- form carta + foto ---------- */
+function renderSwatches() {
+  $("swatches").innerHTML = SWATCHES.map((col) =>
+    '<button type="button" class="swatch" data-color="' + col + '" aria-label="Colore ' + col + '"' +
+    ' aria-pressed="' + (col === formColor) + '" style="background:linear-gradient(120deg,' + col + ',#06b6d4)"></button>'
+  ).join("");
+  $("swatches").querySelectorAll("[data-color]").forEach((el) =>
+    el.addEventListener("click", () => { formColor = el.getAttribute("data-color"); renderSwatches(); }));
+}
+function setPhotoPreview(which, dataUrl) {
+  const img = $(which + "Preview"), rm = $(which + "Remove");
+  img.hidden = !dataUrl;
+  rm.hidden = !dataUrl;
+  if (dataUrl) img.src = dataUrl; else img.removeAttribute("src");
+}
+function openForm(card) {
+  editingId = card ? card.id : null;
+  $("formTitle").textContent = card ? "Modifica carta" : "Aggiungi carta";
+  $("fType").value = card ? card.type : "health";
+  $("fTitle").value = card ? card.title : "";
+  $("fHolder").value = card ? card.holder : "";
+  $("fNumber").value = card ? card.number : "";
+  $("fExpiry").value = card ? card.expiry : "";
+  $("fNotes").value = card ? card.notes : "";
+  $("fBarcodeValue").value = card ? card.barcodeValue : "";
+  $("fBarcodeFormat").value = card ? card.barcodeFormat : "";
+  formColor = card ? card.color : "#7c3aed";
+  formFront = card ? card.frontPhoto : "";
+  formBack = card ? card.backPhoto : "";
+  $("fFront").value = ""; $("fBack").value = "";
+  setPhotoPreview("front", formFront);
+  setPhotoPreview("back", formBack);
+  $("formError").textContent = "";
+  $("scanHint").textContent = ("BarcodeDetector" in window)
+    ? "Oppure scrivi il valore a mano."
+    : "Scansione fotocamera non supportata da questo browser: inserisci il valore a mano.";
+  renderSwatches();
+  $("formDlg").showModal();
+  setTimeout(() => $("fTitle").focus(), 50);
+}
+async function photoToDataUrl(file) {
+  const bitmap = typeof createImageBitmap === "function"
+    ? await createImageBitmap(file).catch(() => null) : null;
+  let source = bitmap, w, h;
+  if (bitmap) { w = bitmap.width; h = bitmap.height; }
+  else {
+    source = await new Promise((resolve, reject) => {
+      const img = new Image();
+      const url = URL.createObjectURL(file);
+      img.onload = () => { URL.revokeObjectURL(url); resolve(img); };
+      img.onerror = () => { URL.revokeObjectURL(url); reject(new Error("immagine")); };
+      img.src = url;
+    });
+    w = source.naturalWidth; h = source.naturalHeight;
+  }
+  const scale = Math.min(1, 1200 / Math.max(w, h));
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.max(1, Math.round(w * scale));
+  canvas.height = Math.max(1, Math.round(h * scale));
+  canvas.getContext("2d").drawImage(source, 0, 0, canvas.width, canvas.height);
+  if (bitmap && bitmap.close) bitmap.close();
+  return canvas.toDataURL("image/jpeg", 0.82);
+}
+async function onPhotoInput(which, input) {
+  const file = input.files && input.files[0];
+  if (!file) return;
+  try {
+    const dataUrl = await photoToDataUrl(file);
+    if (which === "front") formFront = dataUrl; else formBack = dataUrl;
+    setPhotoPreview(which, dataUrl);
+  } catch (e) {
+    $("formError").textContent = "Foto non leggibile: prova con un'altra immagine.";
+  }
+}
+
+/* ---------- scansione fotocamera ---------- */
+const SCAN_FORMATS = { code_128: "CODE128", ean_13: "EAN13", qr_code: "QR" };
+async function startScan() {
+  if (!("BarcodeDetector" in window) || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    $("scanHint").textContent =
+      "Scansione non disponibile in questo browser: inserisci il valore del codice a mano qui sopra.";
+    $("fBarcodeValue").focus();
+    return;
+  }
+  let detector;
+  try {
+    let formats = Object.keys(SCAN_FORMATS);
+    if (BarcodeDetector.getSupportedFormats) {
+      const supported = await BarcodeDetector.getSupportedFormats();
+      formats = formats.filter((f) => supported.includes(f));
+      if (!formats.length) throw new Error("formati");
+    }
+    detector = new BarcodeDetector({ formats: formats });
+    scanStream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: "environment" }, audio: false
+    });
+  } catch (e) {
+    $("scanHint").textContent =
+      "Fotocamera non disponibile o permesso negato: inserisci il valore del codice a mano qui sopra.";
+    $("fBarcodeValue").focus();
+    return;
+  }
+  const video = $("scanVideo");
+  video.srcObject = scanStream;
+  $("scanStatus").textContent = "Inquadra il codice a barre o il QR della carta.";
+  $("scanDlg").showModal();
+  try { await video.play(); } catch (e) { /* l'utente può comunque chiudere e scrivere a mano */ }
+  const step = async () => {
+    if (!scanStream) return;
+    try {
+      const found = await detector.detect(video);
+      if (found && found.length && found[0].rawValue) {
+        $("fBarcodeValue").value = found[0].rawValue;
+        const fmt = SCAN_FORMATS[found[0].format];
+        if (fmt) $("fBarcodeFormat").value = fmt;
+        $("scanHint").textContent = "Codice letto dalla fotocamera: controlla il valore prima di salvare.";
+        stopScan();
+        $("scanDlg").close();
+        return;
+      }
+    } catch (e) { /* fotogramma non leggibile: riprova */ }
+    scanLoop = setTimeout(step, 250);
+  };
+  step();
+}
+function stopScan() {
+  if (scanLoop) { clearTimeout(scanLoop); scanLoop = null; }
+  if (scanStream) {
+    scanStream.getTracks().forEach((t) => t.stop());
+    scanStream = null;
+  }
+  const video = $("scanVideo");
+  if (video) video.srcObject = null;
+}
+
+/* ---------- export / import / cambio password ---------- */
+function exportVault() {
+  const raw = localStorage.getItem(LS_KEY);
+  if (!raw) return;
+  const blob = new Blob([raw], { type: "application/json" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = "nexicarte.nexicarte.json";
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 4000);
+  showArchiveOk("Export cifrato scaricato. Conservalo in un posto sicuro: senza la password è illeggibile, ma è pur sempre una copia delle tue carte.");
+}
+function showArchiveOk(msg) {
+  const el = $("archiveOk");
+  el.textContent = msg;
+  el.hidden = false;
+}
+async function importVaultFile(file, errorEl) {
+  errorEl.textContent = "";
+  let parsed;
+  try {
+    parsed = JSON.parse(await file.text());
+  } catch (e) {
+    errorEl.textContent = "File non valido: non è un JSON NexiCarte.";
+    return;
+  }
+  const problem = validateVaultObject(parsed);
+  if (problem) { errorEl.textContent = problem; return; }
+  const existing = localStorage.getItem(LS_KEY);
+  if (existing && !confirm(
+    "Importare questo archivio sostituirà quello presente su questo dispositivo. " +
+    "Le carte attuali andranno perse se non hai un export. Continuare?")) return;
+  localStorage.setItem(LS_KEY, JSON.stringify({
+    app: parsed.app, v: parsed.v, kdf: parsed.kdf, iter: parsed.iter,
+    salt: parsed.salt, iv: parsed.iv, ct: parsed.ct
+  }));
+  lock();
+  $("unlockError").textContent =
+    "Archivio importato: sbloccalo con la password di quel file.";
+}
+
+/* ---------- eventi ---------- */
+function init() {
+  if (!window.crypto || !crypto.subtle) {
+    $("createPanel").hidden = false;
+    $("createError").textContent =
+      "WebCrypto non disponibile: apri NexiCarte da una connessione sicura (HTTPS) o da localhost.";
+    $("createBtn").disabled = true;
+    return;
+  }
+  bindMeter("newPw", "newPwMeter", "newPwHint");
+  bindMeter("chgPw", "chgPwMeter", "chgPwHint");
+  showAuth();
+
+  $("createForm").addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    const pw = $("newPw").value, pw2 = $("newPw2").value;
+    $("createError").textContent = "";
+    if (pw.length < 10) { $("createError").textContent = "La password deve avere almeno 10 caratteri."; return; }
+    if (pw !== pw2) { $("createError").textContent = "Le due password non coincidono."; return; }
+    setBusy($("createBtn"), true, "Creo l'archivio cifrato…");
+    try {
+      const salt = crypto.getRandomValues(new Uint8Array(16));
+      vaultKey = await deriveKey(pw, salt, ITER);
+      vaultMeta = { salt: salt, iter: ITER };
+      cards = [];
+      await persist();
+      $("newPw").value = ""; $("newPw2").value = "";
+      showApp();
+    } catch (e) {
+      vaultKey = null; vaultMeta = null;
+      $("createError").textContent = "Creazione non riuscita su questo dispositivo.";
+    } finally { setBusy($("createBtn"), false, "Crea archivio cifrato"); }
+  });
+
+  $("unlockForm").addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    const vault = readStoredVault();
+    $("unlockError").textContent = "";
+    if (!vault) { $("unlockError").textContent = "Archivio locale danneggiato o assente."; return; }
+    setBusy($("unlockBtn"), true, "Decifro…");
+    try {
+      const pw = $("unlockPw").value;
+      const opened = await decryptVault(pw, vault);
+      vaultKey = opened.key;
+      vaultMeta = { salt: opened.salt, iter: opened.iter };
+      cards = opened.cards;
+      $("unlockPw").value = "";
+      if (opened.iter !== ITER) {
+        vaultKey = await deriveKey(pw, opened.salt, ITER);
+        await persist();
+      }
+      showApp();
+    } catch (e) {
+      $("unlockError").textContent = "Password errata (o archivio danneggiato). Riprova.";
+      $("unlockPw").select();
+    } finally { setBusy($("unlockBtn"), false, "Sblocca"); }
+  });
+
+  $("wipeBtn").addEventListener("click", () => {
+    if (!confirm("Cancellare definitivamente l'archivio cifrato da questo dispositivo? " +
+                 "Senza un export, le carte salvate andranno perse per sempre.")) return;
+    localStorage.removeItem(LS_KEY);
+    lock();
+  });
+
+  $("lockBtn").addEventListener("click", lock);
+  $("searchInput").addEventListener("input", renderList);
+  document.querySelectorAll("[data-filter]").forEach((el) =>
+    el.addEventListener("click", () => {
+      filter = el.getAttribute("data-filter");
+      document.querySelectorAll("[data-filter]").forEach((b) =>
+        b.setAttribute("aria-pressed", String(b === el)));
+      renderList();
+    }));
+
+  const add = () => openForm(null);
+  $("addBtn").addEventListener("click", add);
+  $("addBtnEmpty").addEventListener("click", add);
+  $("editBtn").addEventListener("click", () => {
+    const c = cards.find((x) => x.id === detailId);
+    hideReveal();
+    $("detailDlg").close();
+    if (c) openForm(c);
+  });
+  $("deleteBtn").addEventListener("click", async () => {
+    const c = cards.find((x) => x.id === detailId);
+    if (!c) return;
+    if (!confirm('Eliminare definitivamente "' + (c.title || "questa carta") + '"?')) return;
+    cards = cards.filter((x) => x.id !== c.id);
+    await persist();
+    hideReveal();
+    $("detailDlg").close();
+    renderList();
+  });
+  $("revealBtn").addEventListener("click", reveal);
+
+  $("fFront").addEventListener("change", (ev) => onPhotoInput("front", ev.target));
+  $("fBack").addEventListener("change", (ev) => onPhotoInput("back", ev.target));
+  $("frontRemove").addEventListener("click", () => { formFront = ""; $("fFront").value = ""; setPhotoPreview("front", ""); });
+  $("backRemove").addEventListener("click", () => { formBack = ""; $("fBack").value = ""; setPhotoPreview("back", ""); });
+  $("scanBtn").addEventListener("click", startScan);
+
+  $("cardForm").addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    const title = $("fTitle").value.trim();
+    if (!title) { $("formError").textContent = "Dai un titolo alla carta."; return; }
+    const barcodeValue = $("fBarcodeValue").value.trim();
+    let barcodeFormat = $("fBarcodeFormat").value;
+    if (barcodeValue && !barcodeFormat) barcodeFormat = "CODE128";
+    if (!barcodeValue) barcodeFormat = "";
+    const existing = cards.find((x) => x.id === editingId);
+    const card = normalizeCard({
+      id: existing ? existing.id : newId(),
+      type: $("fType").value,
+      title: title,
+      holder: $("fHolder").value.trim(),
+      number: $("fNumber").value.trim(),
+      expiry: $("fExpiry").value.trim(),
+      notes: $("fNotes").value.trim(),
+      barcodeValue: barcodeValue,
+      barcodeFormat: barcodeFormat,
+      frontPhoto: formFront,
+      backPhoto: formBack,
+      color: formColor,
+      created: existing ? existing.created : Date.now()
+    });
+    const previousCards = cards;
+    if (existing) cards = cards.map((x) => (x.id === card.id ? card : x));
+    else cards = cards.concat(card);
+    setBusy($("saveCardBtn"), true, "Cifro e salvo…");
+    try {
+      await persist();
+    } catch (e) {
+      cards = previousCards;
+      $("formError").textContent =
+        "Salvataggio non riuscito: spazio del browser esaurito? Rimuovi una foto e riprova.";
+      setBusy($("saveCardBtn"), false, "Salva carta cifrata");
+      return;
+    }
+    setBusy($("saveCardBtn"), false, "Salva carta cifrata");
+    $("formDlg").close();
+    renderList();
+  });
+
+  $("exportBtn").addEventListener("click", exportVault);
+  $("importFileAuth").addEventListener("change", (ev) => {
+    if (ev.target.files[0]) importVaultFile(ev.target.files[0], $("importErrorAuth"));
+    ev.target.value = "";
+  });
+  $("importFileApp").addEventListener("change", (ev) => {
+    if (ev.target.files[0]) importVaultFile(ev.target.files[0], $("archiveError"));
+    ev.target.value = "";
+  });
+
+  $("changePwToggle").addEventListener("click", () => {
+    $("changePwForm").hidden = !$("changePwForm").hidden;
+    if (!$("changePwForm").hidden) $("curPw").focus();
+  });
+  $("changePwCancel").addEventListener("click", () => { $("changePwForm").hidden = true; });
+  $("changePwForm").addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    $("changePwError").textContent = "";
+    const cur = $("curPw").value, next = $("chgPw").value, next2 = $("chgPw2").value;
+    if (next.length < 10) { $("changePwError").textContent = "La nuova password deve avere almeno 10 caratteri."; return; }
+    if (next !== next2) { $("changePwError").textContent = "Le due nuove password non coincidono."; return; }
+    setBusy($("changePwBtn"), true, "Verifico e ricifro…");
+    try {
+      const vault = readStoredVault();
+      await decryptVault(cur, vault); // verifica la password attuale
+    } catch (e) {
+      $("changePwError").textContent = "Password attuale errata: nessuna modifica effettuata.";
+      setBusy($("changePwBtn"), false, "Cambia password");
+      return;
+    }
+    const oldKey = vaultKey, oldMeta = vaultMeta;
+    try {
+      const salt = crypto.getRandomValues(new Uint8Array(16));
+      vaultKey = await deriveKey(next, salt, ITER);
+      vaultMeta = { salt: salt, iter: ITER };
+      await persist();
+      $("curPw").value = ""; $("chgPw").value = ""; $("chgPw2").value = "";
+      $("changePwForm").hidden = true;
+      showArchiveOk("Password cambiata: l'archivio è stato ricifrato. I vecchi export restano apribili solo con la vecchia password.");
+    } catch (e) {
+      vaultKey = oldKey; vaultMeta = oldMeta;
+      $("changePwError").textContent = "Ricifratura non riuscita: password invariata.";
+    } finally { setBusy($("changePwBtn"), false, "Cambia password"); }
+  });
+
+  document.querySelectorAll("dialog").forEach((dlg) => {
+    dlg.querySelectorAll("[data-close]").forEach((btn) =>
+      btn.addEventListener("click", () => dlg.close()));
+    dlg.addEventListener("close", () => {
+      if (dlg.id === "detailDlg") hideReveal();
+      if (dlg.id === "scanDlg") stopScan();
+    });
+  });
+}
+document.addEventListener("DOMContentLoaded", init);
+</script>
+</body>
+</html>
