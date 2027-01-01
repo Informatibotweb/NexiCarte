@@ -393,14 +393,19 @@ dialog[open]{animation:dialog-pop .28s cubic-bezier(.2,.9,.25,1.15) both}
     </div>
     <form id="cardForm" autocomplete="off">
       <div class="notice info">
-        <strong>📸 Leggi i dati dalla foto (OCR locale)</strong><br>
-        Fotografa la carta o scegli una foto: nome, cognome, numero, scadenza e
-        codice fiscale vengono letti <strong>sul tuo dispositivo</strong> con
-        Tesseract (italiano+inglese). Nessuna foto e nessun dato vengono inviati
-        a server. Controlla sempre l'anteprima: l'OCR può sbagliare qualche
-        lettera o cifra.
+        <strong>📸 Scatta fronte e retro (OCR locale)</strong><br>
+        Flusso guidato: prima il fronte, poi giri la carta e scatti il retro.
+        Nome, cognome, nascita, residenza, codice fiscale, numero, scadenza,
+        rilascio, categorie, IBAN e codici a barre vengono letti da entrambi
+        i lati <strong>sul tuo dispositivo</strong> con Tesseract
+        (italiano+inglese) e uniti insieme. Nessuna foto e nessun dato
+        vengono inviati a server. Copri il CVV sul retro: non viene mai letto
+        né salvato. Controlla sempre l'anteprima campo per campo.
         <div class="row" style="margin-top:10px">
-          <button type="button" id="ocrBtn">📸 Fotocamera / foto carta</button>
+          <button type="button" class="primary" id="ocrGuidedBtn">📸 Scatta fronte e retro (guidato)</button>
+          <button type="button" id="ocrBtn">📸 Un solo lato</button>
+          <button type="button" class="primary" id="ocrBackBtn" hidden>📸 Ora scatta il retro</button>
+          <button type="button" id="ocrSkipBackBtn" hidden>Salta retro</button>
           <input type="file" id="ocrFile" accept="image/*" capture="environment" hidden
                  aria-label="Foto della carta per lettura OCR">
           <span class="small muted" id="ocrStatus" role="status"></span>
@@ -418,8 +423,8 @@ dialog[open]{animation:dialog-pop .28s cubic-bezier(.2,.9,.25,1.15) both}
             <button type="button" id="ocrDiscardBtn">Scarta</button>
           </div>
           <p class="small muted">«Usa questi dati» compila il modulo qui sotto:
-          puoi ancora modificare tutto prima di salvare. Se non hai già una
-          foto fronte, la foto letta viene usata anche come foto fronte.</p>
+          puoi ancora modificare tutto prima di salvare. Le foto fronte e
+          retro lette vengono salvate nel vault cifrato insieme alla carta.</p>
         </div>
       </div>
       <div class="grid2">
@@ -479,7 +484,7 @@ dialog[open]{animation:dialog-pop .28s cubic-bezier(.2,.9,.25,1.15) both}
         <span class="small muted" id="scanHint"></span>
       </div>
       <label for="fNotes">Note</label>
-      <textarea id="fNotes" maxlength="1000" placeholder="Note libere — mai il CVV, mai PIN o password."></textarea>
+      <textarea id="fNotes" maxlength="4000" placeholder="Note libere — mai il CVV, mai PIN o password."></textarea>
       <label>Colore carta</label>
       <div class="swatches" id="swatches" role="group" aria-label="Colore carta"></div>
       <div class="grid2">
@@ -628,7 +633,7 @@ function normalizeCard(c) {
     holder: str(c.holder, 80),
     number: str(c.number, 34),
     expiry: str(c.expiry, 10),
-    notes: str(c.notes, 1000),
+    notes: str(c.notes, 4000),
     barcodeValue: str(c.barcodeValue, 512),
     barcodeFormat: fmt,
     frontPhoto: /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(c.frontPhoto || "") ? c.frontPhoto : "",
@@ -1201,8 +1206,10 @@ function stopScan() {
    IndexedDB. Anteprima obbligatoria: i dati compilano il modulo solo dopo
    conferma, e restano modificabili prima di salvare. */
 let ocrWorker = null;
-let ocrPending = null;   // {parsed, file} in attesa di conferma
+let ocrPending = null;   // {parsed, file, backFile} in attesa di conferma
 let ocrBusy = false;
+let ocrSide = 0;         // 0 singolo, 1 fronte guidato, 2 retro guidato
+let guidedFront = null;  // {parsed, file, raw, confidence}
 function loadTesseractScript() {
   if (window.Tesseract) return Promise.resolve();
   return new Promise((resolve, reject) => {
@@ -1233,6 +1240,8 @@ async function getOcrWorker(onProgress) {
 }
 function stopOcr() {
   ocrPending = null;
+  guidedFront = null;
+  ocrSide = 0;
   if (ocrWorker) {
     const w = ocrWorker;
     ocrWorker = null;
@@ -1241,7 +1250,8 @@ function stopOcr() {
   const p = $("ocrPreview");
   if (p) p.hidden = true;
 }
-async function ocrFromFile(file) {
+async function ocrFromFile(file, side) {
+  side = side || 0;
   if (!file || ocrBusy) return;
   ocrBusy = true;
   const status = $("ocrStatus");
@@ -1265,8 +1275,8 @@ async function ocrFromFile(file) {
       });
       w = source.naturalWidth; h = source.naturalHeight;
     }
-    // barcode/QR dalla stessa foto, se il browser lo supporta
-    let barcodeValue = "", barcodeFormat = "";
+    // barcode/QR dalla stessa foto (anche più codici), se supportato
+    let barcodeValue = "", barcodeFormat = "", barcodeOther = "";
     if ("BarcodeDetector" in window) {
       try {
         const det = new BarcodeDetector({
@@ -1276,6 +1286,8 @@ async function ocrFromFile(file) {
         if (found && found.length && found[0].rawValue) {
           barcodeValue = found[0].rawValue;
           barcodeFormat = { code_128: "CODE128", ean_13: "EAN13", qr_code: "QR" }[found[0].format] || "CODE128";
+          const second = found.find((f) => f.rawValue && f.rawValue !== barcodeValue);
+          if (second) barcodeOther = second.rawValue;
         }
       } catch (e) { /* barcode non leggibile: resta l'OCR */ }
     }
@@ -1293,17 +1305,54 @@ async function ocrFromFile(file) {
     });
     status.textContent = "Leggo la carta sul dispositivo…";
     const { data } = await worker.recognize(blob || file);
-    const parsed = window.NexiOcrParse.parseOcrText(data.text || "", $("fType").value);
-    if (barcodeValue && !parsed.barcodeValue) {
+    const typeHint = side === 2 && guidedFront && guidedFront.parsed.type
+      ? guidedFront.parsed.type : $("fType").value;
+    const parsed = window.NexiOcrParse.parseOcrText(data.text || "", typeHint);
+    if (barcodeValue) {
+      if (parsed.barcodeValue && parsed.barcodeValue !== barcodeValue &&
+          !barcodeOther) barcodeOther = parsed.barcodeValue;
       parsed.barcodeValue = barcodeValue;
-      parsed.found.push("barcodeValue");
+      parsed.confidence.barcodeValue = 99;
+      if (!parsed.found.includes("barcodeValue")) parsed.found.push("barcodeValue");
+    }
+    if (barcodeOther && barcodeOther !== parsed.barcodeValue) {
+      parsed.barcodeOther = barcodeOther;
+      parsed.confidence.barcodeOther = 99;
     }
     parsed.barcodeFormat = barcodeFormat;
-    ocrPending = { parsed: parsed, file: file };
-    showOcrPreview(parsed, data.text || "", Math.round(data.confidence || 0));
-    status.textContent = parsed.found.length
-      ? "Dati letti: controlla l'anteprima qui sotto."
-      : "Non ho riconosciuto dati utili: riprova con foto più dritta/luminosa o compila a mano.";
+    const raw = data.text || "";
+    const confidence = Math.round(data.confidence || 0);
+    if (side === 1) {
+      guidedFront = { parsed: parsed, file: file, raw: raw, confidence: confidence };
+      ocrPending = { parsed: parsed, file: file, backFile: null };
+      showOcrPreview(parsed, raw, confidence);
+      $("ocrBackBtn").hidden = false;
+      $("ocrSkipBackBtn").hidden = false;
+      status.textContent = "Fronte letto (" + parsed.found.length +
+        " campi). Ora gira la carta e scatta il retro, coprendo il CVV.";
+    } else if (side === 2 && guidedFront) {
+      const merged = window.NexiOcrParse.mergeParsed(guidedFront.parsed, parsed);
+      const rawBoth = "--- FRONTE ---\n" +
+        window.NexiOcrParse.scrubSensitive(guidedFront.raw.trim()) +
+        "\n\n--- RETRO ---\n" +
+        window.NexiOcrParse.scrubSensitive(raw.trim());
+      const confBoth = guidedFront.confidence && confidence
+        ? Math.round((guidedFront.confidence + confidence) / 2)
+        : Math.max(guidedFront.confidence, confidence);
+      ocrPending = { parsed: merged, file: guidedFront.file, backFile: file };
+      guidedFront = null;
+      $("ocrBackBtn").hidden = true;
+      $("ocrSkipBackBtn").hidden = true;
+      showOcrPreview(merged, rawBoth, confBoth);
+      status.textContent = "Fronte e retro uniti (" + merged.found.length +
+        " campi): controlla l'anteprima, anche le differenze segnalate.";
+    } else {
+      ocrPending = { parsed: parsed, file: file, backFile: null };
+      showOcrPreview(parsed, raw, confidence);
+      status.textContent = parsed.found.length
+        ? "Dati letti: controlla l'anteprima qui sotto."
+        : "Non ho riconosciuto dati utili: riprova con foto più dritta/luminosa o compila a mano.";
+    }
   } catch (e) {
     status.textContent = "Lettura OCR non riuscita su questo browser: compila i dati a mano qui sotto.";
   } finally {
@@ -1313,20 +1362,28 @@ async function ocrFromFile(file) {
   }
 }
 function showOcrPreview(parsed, rawText, confidence) {
-  const labels = { type: "Tipo", title: "Titolo", holder: "Intestatario",
-    number: "Numero", expiry: "Scadenza", barcodeValue: "Codice a barre",
-    notes: "Note" };
+  const labels = window.NexiOcrParse.FIELD_LABELS;
   const rows = [];
-  for (const k of ["type", "title", "holder", "number", "expiry", "barcodeValue", "notes"]) {
+  for (const k of window.NexiOcrParse.ALL_KEYS) {
     if (!parsed[k]) continue;
     const value = k === "type" ? (KIND_LABEL[parsed[k]] || parsed[k]) : parsed[k];
-    rows.push("<dt>" + labels[k] + "</dt><dd>" + esc(value) + "</dd>");
+    const c = parsed.confidence && parsed.confidence[k];
+    rows.push("<dt>" + esc(labels[k] || k) + "</dt><dd>" + esc(value) +
+      (c ? ' <span class="small muted">(' + c + "%)</span>" : "") + "</dd>");
+  }
+  if (parsed.conflicts && parsed.conflicts.length) {
+    for (const cf of parsed.conflicts) {
+      rows.push("<dt>⚠ " + esc(cf.label) + "</dt><dd>fronte «" + esc(cf.front) +
+        "» / retro «" + esc(cf.back) + "» → scelto " + esc(cf.side) +
+        ": controlla</dd>");
+    }
   }
   $("ocrFields").innerHTML = rows.length ? rows.join("") :
     "<dt>Dati</dt><dd>Nessun campo riconosciuto</dd>";
   $("ocrConfidence").textContent = confidence
     ? "· affidabilità lettura circa " + confidence + "% (controlla comunque ogni campo)" : "";
-  $("ocrRaw").textContent = rawText.trim() || "(nessun testo)";
+  $("ocrRaw").textContent =
+    window.NexiOcrParse.scrubSensitive(rawText.trim()) || "(nessun testo)";
   $("ocrPreview").hidden = false;
 }
 async function useOcrData() {
@@ -1346,11 +1403,17 @@ async function useOcrData() {
     const cur = $("fNotes").value.trim();
     $("fNotes").value = cur ? cur + "\n" + parsed.notes : parsed.notes;
   }
-  if (!formFront && file) {
+  if (file) {
     try {
       formFront = await photoToDataUrl(file);
       setPhotoPreview("front", formFront);
     } catch (e) { /* foto fronte facoltativa */ }
+  }
+  if (ocrPending.backFile) {
+    try {
+      formBack = await photoToDataUrl(ocrPending.backFile);
+      setPhotoPreview("back", formBack);
+    } catch (e) { /* foto retro facoltativa */ }
   }
   ocrPending = null;
   $("ocrPreview").hidden = true;
@@ -1519,15 +1582,37 @@ function init() {
   $("frontRemove").addEventListener("click", () => { formFront = ""; $("fFront").value = ""; setPhotoPreview("front", ""); });
   $("backRemove").addEventListener("click", () => { formBack = ""; $("fBack").value = ""; setPhotoPreview("back", ""); });
   $("scanBtn").addEventListener("click", startScan);
-  $("ocrBtn").addEventListener("click", () => $("ocrFile").click());
+  $("ocrBtn").addEventListener("click", () => { ocrSide = 0; $("ocrFile").click(); });
+  $("ocrGuidedBtn").addEventListener("click", () => {
+    guidedFront = null;
+    ocrSide = 1;
+    $("ocrStatus").textContent = "Passo 1 di 2: scatta il FRONTE della carta.";
+    $("ocrFile").click();
+  });
+  $("ocrBackBtn").addEventListener("click", () => {
+    ocrSide = 2;
+    $("ocrStatus").textContent = "Passo 2 di 2: scatta il RETRO (copri il CVV).";
+    $("ocrFile").click();
+  });
+  $("ocrSkipBackBtn").addEventListener("click", () => {
+    $("ocrBackBtn").hidden = true;
+    $("ocrSkipBackBtn").hidden = true;
+    guidedFront = null;
+    ocrSide = 0;
+    $("ocrStatus").textContent = "Retro saltato: controlla i dati del fronte.";
+  });
   $("ocrFile").addEventListener("change", (ev) => {
     const f = ev.target.files && ev.target.files[0];
     ev.target.value = "";
-    if (f) ocrFromFile(f);
+    if (f) ocrFromFile(f, ocrSide);
   });
   $("ocrUseBtn").addEventListener("click", useOcrData);
   $("ocrDiscardBtn").addEventListener("click", () => {
     ocrPending = null;
+    guidedFront = null;
+    ocrSide = 0;
+    $("ocrBackBtn").hidden = true;
+    $("ocrSkipBackBtn").hidden = true;
     $("ocrPreview").hidden = true;
     $("ocrStatus").textContent = "Dati letti scartati: compila a mano.";
   });

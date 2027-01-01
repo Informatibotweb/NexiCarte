@@ -102,7 +102,9 @@ public class MainActivity extends Activity {
             + "per questo NexiCarte non lo chiede e non lo salva mai. Quando ti serve, "
             + "leggilo dalla carta vera.";
     private static final int REQ_PHOTO_FRONT = 11, REQ_PHOTO_BACK = 12, REQ_SCAN = 13,
-            REQ_EXPORT = 14, REQ_IMPORT = 15, REQ_OCR_CAMERA = 16, REQ_OCR_PICK = 17;
+            REQ_EXPORT = 14, REQ_IMPORT = 15, REQ_OCR_CAMERA = 16, REQ_OCR_PICK = 17,
+            REQ_GUIDED_FRONT_CAM = 18, REQ_GUIDED_BACK_CAM = 19,
+            REQ_GUIDED_FRONT_PICK = 20, REQ_GUIDED_BACK_PICK = 21;
     private static final String BIO_ALIAS = "nexicarte_bio";
     private static final int[] PALETTE = {0xFF7C3AED, 0xFF0891B2, 0xFFDB2777, 0xFF059669,
             0xFFD97706, 0xFF2563EB, 0xFFDC2626, 0xFF334155};
@@ -142,6 +144,10 @@ public class MainActivity extends Activity {
     private Spinner fType, fFormat;
     private ImageView imgFront, imgBack;
     private String photoFront = "", photoBack = "";
+    // flusso guidato fronte -> retro (solo in memoria, azzerato al blocco)
+    private java.util.Map<String, String> guidedFrontParsed;
+    private String guidedFrontPhoto = "", guidedFrontRaw = "";
+    private int guidedFrontConf;
     private int editColor = PALETTE[0];
     private LinearLayout colorRow;
 
@@ -233,6 +239,7 @@ public class MainActivity extends Activity {
             password = null;
         }
         photoFront = photoBack = "";
+        guidedFrontParsed = null; guidedFrontPhoto = ""; guidedFrontRaw = "";
         try { stopLockTask(); } catch (Exception ignored) {}
         finishAndRemoveTask();
     }
@@ -282,6 +289,7 @@ public class MainActivity extends Activity {
         cards = null;
         if (password != null) { java.util.Arrays.fill(password, '\0'); password = null; }
         photoFront = photoBack = "";
+        guidedFrontParsed = null; guidedFrontPhoto = ""; guidedFrontRaw = "";
         showLock(!vaultFile.exists());
     }
 
@@ -1216,14 +1224,22 @@ public class MainActivity extends Activity {
 
         // OCR locale: fotocamera o foto -> anteprima -> conferma -> modulo.
         // La foto non lascia il telefono (Tesseract ita+eng sul dispositivo).
-        TextView ocrInfo = text("📸 Leggi i dati dalla foto (OCR locale): nome, "
-                + "cognome, numero, scadenza e codice fiscale vengono letti sul "
-                + "telefono, senza inviare niente a server. Controlla sempre "
-                + "l'anteprima: l'OCR può sbagliare qualche lettera o cifra.",
+        TextView ocrInfo = text("📸 Scatta fronte e retro (OCR locale): nome, "
+                + "cognome, nascita, residenza, codice fiscale, numero, scadenza, "
+                + "rilascio, categorie, IBAN e codici a barre vengono letti sul "
+                + "telefono da entrambi i lati, senza inviare niente a server. "
+                + "Copri il CVV sul retro: non viene mai letto né salvato. "
+                + "Controlla sempre l'anteprima campo per campo.",
                 14, MUTED, false);
         ocrInfo.setPadding(0, dp(14), 0, 0);
         root.addView(ocrInfo);
-        Button ocrCam = button("📸 Fotografa la carta e leggi i dati", true);
+        Button guidedCam = button("📸 Scatta fronte e retro (guidato)", true);
+        guidedCam.setOnClickListener(v -> startOcrCameraReq(REQ_GUIDED_FRONT_CAM));
+        root.addView(guidedCam);
+        Button guidedPick = button("🖼 Fronte e retro da foto (guidato)", false);
+        guidedPick.setOnClickListener(v -> startOcrPickReq(REQ_GUIDED_FRONT_PICK));
+        root.addView(guidedPick);
+        Button ocrCam = button("📸 Fotografa un solo lato", false);
         ocrCam.setOnClickListener(v -> startOcrCamera());
         root.addView(ocrCam);
         Button ocrPick = button("🖼 Leggi i dati da una foto", false);
@@ -1367,7 +1383,9 @@ public class MainActivity extends Activity {
     }
 
     // ---------- OCR locale da fotocamera / foto ----------
-    private void startOcrCamera() {
+    private void startOcrCamera() { startOcrCameraReq(REQ_OCR_CAMERA); }
+
+    private void startOcrCameraReq(int request) {
         try {
             File f = PhotoProvider.ocrFile(this);
             if (f.exists()) f.delete();
@@ -1376,20 +1394,25 @@ public class MainActivity extends Activity {
             i.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION
                     | Intent.FLAG_GRANT_READ_URI_PERMISSION);
             externalFlow = true;
-            startActivityForResult(i, REQ_OCR_CAMERA);
+            startActivityForResult(i, request);
         } catch (Exception e) {
             externalFlow = false;
             toast("Fotocamera non disponibile: scegli una foto");
-            startOcrPick();
+            startOcrPickReq(request == REQ_GUIDED_FRONT_CAM
+                    ? REQ_GUIDED_FRONT_PICK
+                    : request == REQ_GUIDED_BACK_CAM
+                    ? REQ_GUIDED_BACK_PICK : REQ_OCR_PICK);
         }
     }
 
-    private void startOcrPick() {
+    private void startOcrPick() { startOcrPickReq(REQ_OCR_PICK); }
+
+    private void startOcrPickReq(int request) {
         externalFlow = true;
         Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
         i.setType("image/*");
         i.addCategory(Intent.CATEGORY_OPENABLE);
-        startActivityForResult(i, REQ_OCR_PICK);
+        startActivityForResult(i, request);
     }
 
     /** Decodifica con campionamento (max ~2000px) e rotazione EXIF. */
@@ -1457,7 +1480,10 @@ public class MainActivity extends Activity {
         return getFilesDir();
     }
 
-    private void runOcr(Bitmap bmp, String frontDataUrl) {
+    private void runOcr(Bitmap bmp, String photoDataUrl) { runOcrSide(bmp, photoDataUrl, 0); }
+
+    /** side: 0 = singolo lato, 1 = fronte guidato, 2 = retro guidato. */
+    private void runOcrSide(Bitmap bmp, String photoDataUrl, int side) {
         if (bmp == null) { toast("Foto non leggibile: riprova o compila a mano"); return; }
         // l'OCR può durare più dell'auto-blocco: l'utente è presente
         handler.removeCallbacks(autoLock);
@@ -1469,7 +1495,10 @@ public class MainActivity extends Activity {
                         + "La prima volta può metterci qualche secondo in più.")
                 .setCancelable(false)
                 .show();
-        final String typeHint = fType != null
+        final String typeHint = side == 2 && guidedFrontParsed != null
+                && !guidedFrontParsed.getOrDefault("type", "").isEmpty()
+                ? guidedFrontParsed.get("type")
+                : fType != null
                 ? TYPE_VALUES[fType.getSelectedItemPosition()] : "";
         io.execute(() -> {
             String rawText = "";
@@ -1516,29 +1545,100 @@ public class MainActivity extends Activity {
                 if (cards == null) return; // bloccato nel frattempo
                 armAutoLock();
                 java.util.Map<String, String> parsed = OcrParse.parse(fRaw, typeHint);
-                if (!fBarcode.isEmpty() && parsed.get("barcodeValue").isEmpty()) {
+                if (!fBarcode.isEmpty()) {
+                    // codice letto dalla foto: affidabilità massima; se l'OCR
+                    // ne aveva trovato un altro, resta come altro codice
+                    String ocrBarcode = parsed.getOrDefault("barcodeValue", "");
+                    if (!ocrBarcode.isEmpty() && !ocrBarcode.equals(fBarcode)) {
+                        parsed.put("barcodeOther", ocrBarcode);
+                        parsed.put("conf.barcodeOther",
+                                String.valueOf(OcrParse.confOf(parsed, "barcodeValue")));
+                    }
                     parsed.put("barcodeValue", fBarcode);
+                    parsed.put("conf.barcodeValue", "99");
+                    parsed.put("barcodeFormat", fFormat);
+                    parsed.put("notes", OcrParse.buildNotes(parsed));
                 }
-                showOcrPreview(parsed, fRaw, fConf, fFormat, frontDataUrl);
+                if (side == 1) {
+                    guidedFrontParsed = parsed;
+                    guidedFrontPhoto = photoDataUrl == null ? "" : photoDataUrl;
+                    guidedFrontRaw = fRaw;
+                    guidedFrontConf = fConf;
+                    promptGuidedBack(parsed);
+                } else if (side == 2 && guidedFrontParsed != null) {
+                    java.util.Map<String, String> merged =
+                            OcrParse.merge(guidedFrontParsed, parsed);
+                    String rawBoth = "--- FRONTE ---\n"
+                            + OcrParse.scrubSensitive(guidedFrontRaw.trim())
+                            + "\n\n--- RETRO ---\n"
+                            + OcrParse.scrubSensitive(fRaw.trim());
+                    int confBoth = guidedFrontConf > 0 && fConf > 0
+                            ? (guidedFrontConf + fConf) / 2
+                            : Math.max(guidedFrontConf, fConf);
+                    String frontPhoto = guidedFrontPhoto;
+                    guidedFrontParsed = null;
+                    guidedFrontPhoto = "";
+                    guidedFrontRaw = "";
+                    showOcrPreview(merged, rawBoth, confBoth,
+                            merged.getOrDefault("barcodeFormat", ""),
+                            frontPhoto, photoDataUrl);
+                } else {
+                    showOcrPreview(parsed, fRaw, fConf, fFormat, photoDataUrl, null);
+                }
             });
         });
     }
 
+    private void promptGuidedBack(java.util.Map<String, String> frontParsed) {
+        int found = 0;
+        for (String k : OcrParse.ALL_KEYS) {
+            if (!frontParsed.getOrDefault(k, "").isEmpty()) found++;
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("Fronte letto ✓")
+                .setMessage("Ho riconosciuto " + found + " campi dal fronte. "
+                        + "Ora gira la carta e scatta il retro: leggo anche "
+                        + "codice a barre/QR, residenza, MRZ, IBAN e categorie, "
+                        + "poi unisco tutto. Copri il CVV: non viene mai letto.")
+                .setPositiveButton("📸 Scatta il retro",
+                        (d, w) -> startOcrCameraReq(REQ_GUIDED_BACK_CAM))
+                .setNeutralButton("🖼 Foto retro",
+                        (d, w) -> startOcrPickReq(REQ_GUIDED_BACK_PICK))
+                .setNegativeButton("Salta retro", (d, w) -> {
+                    java.util.Map<String, String> fp = guidedFrontParsed;
+                    String photo = guidedFrontPhoto, raw = guidedFrontRaw;
+                    int conf = guidedFrontConf;
+                    guidedFrontParsed = null;
+                    guidedFrontPhoto = "";
+                    guidedFrontRaw = "";
+                    if (fp != null) {
+                        showOcrPreview(fp, raw, conf,
+                                fp.getOrDefault("barcodeFormat", ""), photo, null);
+                    }
+                })
+                .setCancelable(false)
+                .show();
+    }
+
     private void showOcrPreview(java.util.Map<String, String> parsed, String rawText,
                                 int confidence, String barcodeFormat,
-                                String frontDataUrl) {
-        String[][] labels = {
-                {"type", "Tipo"}, {"title", "Titolo"}, {"holder", "Intestatario"},
-                {"number", "Numero"}, {"expiry", "Scadenza"},
-                {"barcodeValue", "Codice a barre"}, {"notes", "Note"}};
+                                String frontDataUrl, String backDataUrl) {
         StringBuilder sb = new StringBuilder();
         boolean any = false;
-        for (String[] pair : labels) {
-            String v = parsed.get(pair[0]);
+        for (String k : OcrParse.ALL_KEYS) {
+            String v = parsed.get(k);
             if (v == null || v.isEmpty()) continue;
             any = true;
-            sb.append(pair[1]).append(": ")
-                    .append(pair[0].equals("type") ? typeLabel(v) : v).append("\n");
+            int c = OcrParse.confOf(parsed, k);
+            sb.append(OcrParse.label(k)).append(": ")
+                    .append(k.equals("type") ? typeLabel(v) : v);
+            if (c > 0) sb.append("  (").append(c).append("%)");
+            sb.append("\n");
+        }
+        String conflicts = parsed.getOrDefault("_conflicts", "");
+        if (!conflicts.isEmpty()) {
+            sb.append("\n⚠ Differenze fronte/retro (controlla):\n")
+                    .append(conflicts).append("\n");
         }
         if (!any) {
             sb.append("Nessun campo riconosciuto.\n"
@@ -1548,16 +1648,21 @@ public class MainActivity extends Activity {
             sb.append("\nAffidabilità lettura circa ").append(confidence)
                     .append("%: controlla comunque ogni campo.\n");
         }
-        sb.append("\n--- Testo letto ---\n").append(rawText.trim());
+        sb.append("\n--- Testo letto (CVV rimosso) ---\n")
+                .append(OcrParse.scrubSensitive(rawText.trim()));
         LinearLayout box = column(16);
         TextView tv = text(sb.toString(), 15, TEXT, false);
         box.addView(tv);
         CheckBox usePhoto = new CheckBox(this);
-        usePhoto.setText("Usa anche come foto fronte");
-        usePhoto.setChecked(photoFront.isEmpty() && frontDataUrl != null
-                && !frontDataUrl.isEmpty());
+        usePhoto.setText("Salva foto fronte nel vault");
+        usePhoto.setChecked(frontDataUrl != null && !frontDataUrl.isEmpty());
         usePhoto.setEnabled(frontDataUrl != null && !frontDataUrl.isEmpty());
         box.addView(usePhoto);
+        CheckBox useBackPhoto = new CheckBox(this);
+        useBackPhoto.setText("Salva foto retro nel vault (copri il CVV)");
+        useBackPhoto.setChecked(backDataUrl != null && !backDataUrl.isEmpty());
+        useBackPhoto.setEnabled(backDataUrl != null && !backDataUrl.isEmpty());
+        box.addView(useBackPhoto);
         ScrollView scroll = new ScrollView(this);
         scroll.addView(box);
         new AlertDialog.Builder(this)
@@ -1565,13 +1670,14 @@ public class MainActivity extends Activity {
                 .setView(scroll)
                 .setPositiveButton("Usa questi dati", (d, w) ->
                         applyOcr(parsed, barcodeFormat,
-                                usePhoto.isChecked() ? frontDataUrl : null))
+                                usePhoto.isChecked() ? frontDataUrl : null,
+                                useBackPhoto.isChecked() ? backDataUrl : null))
                 .setNegativeButton("Scarta", null)
                 .show();
     }
 
     private void applyOcr(java.util.Map<String, String> parsed, String barcodeFormat,
-                          String frontDataUrl) {
+                          String frontDataUrl, String backDataUrl) {
         if (fType == null) return;
         String type = parsed.get("type");
         int ti = indexOf(TYPE_VALUES, type);
@@ -1597,7 +1703,12 @@ public class MainActivity extends Activity {
             Bitmap bmp = decodeDataUrl(photoFront);
             if (bmp != null && imgFront != null) imgFront.setImageBitmap(bmp);
         }
-        toast("Modulo compilato dalla foto: controlla e correggi prima di salvare");
+        if (backDataUrl != null && !backDataUrl.isEmpty()) {
+            photoBack = backDataUrl;
+            Bitmap bmp = decodeDataUrl(photoBack);
+            if (bmp != null && imgBack != null) imgBack.setImageBitmap(bmp);
+        }
+        toast("Modulo compilato da fronte/retro: controlla e correggi prima di salvare");
     }
 
     // ---------- foto / scansione / export / import ----------
@@ -1639,27 +1750,38 @@ public class MainActivity extends Activity {
         super.onActivityResult(request, result, data);
         externalFlow = false;
         if (cards != null) armAutoLock();
-        if (request == REQ_OCR_CAMERA) {
+        if (request == REQ_OCR_CAMERA || request == REQ_GUIDED_FRONT_CAM
+                || request == REQ_GUIDED_BACK_CAM) {
             // la fotocamera di sistema può non restituire data: la foto è nel file
             File f = PhotoProvider.ocrFile(this);
             if (result == RESULT_OK && f.exists() && f.length() > 0) {
                 Uri uri = PhotoProvider.ocrUri();
                 Bitmap bmp = decodeForOcr(uri);
-                String front = photoToDataUrl(uri);
+                String photo = photoToDataUrl(uri);
                 f.delete();
-                runOcr(bmp, front);
+                int side = request == REQ_GUIDED_FRONT_CAM ? 1
+                        : request == REQ_GUIDED_BACK_CAM ? 2 : 0;
+                runOcrSide(bmp, photo, side);
             } else {
                 if (f.exists()) f.delete();
-                toast("Foto annullata: compila a mano o riprova");
+                if (request == REQ_GUIDED_BACK_CAM && guidedFrontParsed != null) {
+                    // retro annullato: usa almeno il fronte già letto
+                    promptGuidedBack(guidedFrontParsed);
+                } else {
+                    toast("Foto annullata: compila a mano o riprova");
+                }
             }
             return;
         }
         if (result != RESULT_OK || data == null) return;
         try {
-            if (request == REQ_OCR_PICK) {
+            if (request == REQ_OCR_PICK || request == REQ_GUIDED_FRONT_PICK
+                    || request == REQ_GUIDED_BACK_PICK) {
                 Uri uri = data.getData();
                 if (uri == null) return;
-                runOcr(decodeForOcr(uri), photoToDataUrl(uri));
+                int side = request == REQ_GUIDED_FRONT_PICK ? 1
+                        : request == REQ_GUIDED_BACK_PICK ? 2 : 0;
+                runOcrSide(decodeForOcr(uri), photoToDataUrl(uri), side);
             } else if (request == REQ_SCAN) {
                 String value = data.getStringExtra("value");
                 String format = data.getStringExtra("format");

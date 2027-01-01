@@ -196,5 +196,49 @@ check("OCR MRZ CIE: numero/intestatario/scandenza",
   mrz.number === "CA12345AA" && mrz.holder === "Mario Rossi" &&
   mrz.expiry === "01/01/2030");
 
+// --- 1.5.0: fronte+retro, super riconoscimento, merge, CVV mai ---
+const { mergeParsed, scrubSensitive, ibanValid } =
+  createRequire(import.meta.url)(join(webDir, "ocr-parse.js"));
+const idFront = parseOcrText(
+  "REPUBBLICA ITALIANA\nCARTA D IDENTITA\nCognome ROSSI\nNome MARIO\n" +
+  "Nato il 01/01/1980\nLuogo di nascita ROMA (RM)\nSesso M\nStatura 1,78\n" +
+  "Codice fiscale RSSMRA80A01H501U\nCA12345AA\nScadenza 01/01/2030", "");
+check("OCR identità fronte: tipo/numero documento/CF/nascita/statura",
+  idFront.type === "identity" && idFront.number === "CA12345AA" &&
+  idFront.fiscalCode === "RSSMRA80A01H501U" &&
+  idFront.birthDate === "01/01/1980" && idFront.birthPlace === "Roma (RM)" &&
+  idFront.height === "1.78 m" && idFront.confidence.fiscalCode >= 95);
+const idBack = parseOcrText(
+  "Residenza ROMA\nVia Roma 10\nComune di ROMA\nData di rilascio 02/01/2020\n" +
+  "IDITACA12345AA7<<<<<<<<<<<<<<<\n8001011M3001019ITA<<<<<<<<<<<<\n" +
+  "ROSSI<<MARIO<<<<<<<<<<<<<<<<<<", idFront.type);
+const idMerged = mergeParsed(idFront, idBack);
+check("merge identità fronte+retro: residenza/indirizzo/rilascio/cittadinanza",
+  idMerged.residence === "Roma" && idMerged.address === "Via Roma 10" &&
+  idMerged.issueDate === "02/01/2020" && idMerged.nationality === "Italiana" &&
+  idMerged.number === "CA12345AA" && idMerged.conflicts.length === 0 &&
+  idMerged.notes.includes("Residenza: Roma"));
+const payBack = parseOcrText(
+  "IBAN IT60 X054 2811 1010 0000 0123 456\nCVV 123\nMARIO ROSSI", "credit");
+check("OCR retro pagamento: IBAN validato mod-97, CVV mai estratto",
+  payBack.iban === "IT60 X054 2811 1010 0000 0123 456" &&
+  ibanValid(payBack.iban) && !JSON.stringify(payBack).includes("CVV 123") &&
+  scrubSensitive("CVV: 123 PIN 4567") === "CVV ••• PIN ••••");
+const licBack = parseOcrText(
+  "AM 01/01/2020 01/01/2030\nB 01/01/2020 01/01/2030\nPrescrizioni 01.01",
+  "license");
+check("OCR retro patente: categorie tabella + prescrizioni",
+  licBack.categories === "AM, B" && licBack.restrictions === "01.01");
+const conflict = mergeParsed(
+  { ...idFront, expiry: "01/01/2030", confidence: { expiry: 92 } },
+  { ...idBack, expiry: "02/02/2031", confidence: { expiry: 96 } });
+check("merge: conflitto scadenza segnalato, vince confidenza maggiore",
+  conflict.expiry === "02/02/2031" && conflict.conflicts.length >= 1 &&
+  conflict.conflicts.some((c) => c.field === "expiry"));
+check("index: flusso guidato fronte/retro + merge + confidenza per campo",
+  html.includes("ocrGuidedBtn") && html.includes("Scatta fronte e retro") &&
+  html.includes("ocrBackBtn") && html.includes("mergeParsed") &&
+  html.includes("FIELD_LABELS") && html.includes("scrubSensitive"));
+
 console.log(failures ? `\n${failures} controlli FALLITI` : "\nTutti i controlli superati.");
 process.exit(failures ? 1 : 0);

@@ -1,16 +1,44 @@
 "use strict";
 /* NexiCarte — estrazione dati carta da testo OCR (solo locale, nessuna rete).
    Stessa logica in Android (OcrParse.java): tenere allineate.
-   parseOcrText(testo, tipoSuggerito) -> {type,title,holder,number,expiry,
-   barcodeValue,notes,found:[campi trovati]}. I valori vanno SEMPRE mostrati
-   in anteprima e confermati/modificati dall'utente prima di salvare. */
+   parseOcrText(testo, tipoSuggerito) -> campi + confidence per campo.
+   mergeParsed(fronte, retro) -> merge intelligente con conflitti segnalati.
+   I valori vanno SEMPRE mostrati in anteprima e confermati/modificati
+   dall'utente prima di salvare. Il CVV non viene mai estratto né mostrato:
+   scrubSensitive() lo rimuove anche dal testo grezzo in anteprima. */
 (function (root) {
-  function clean(s) {
-    return (s || "").replace(/\s+/g, " ").trim();
-  }
+  const FIELD_LABELS = {
+    type: "Tipo", title: "Titolo", holder: "Intestatario", surname: "Cognome",
+    name: "Nome", number: "Numero", fiscalCode: "Codice fiscale",
+    expiry: "Scadenza", issueDate: "Data di rilascio", validFrom: "Valida dal",
+    birthDate: "Data di nascita", birthPlace: "Luogo di nascita",
+    residence: "Residenza", address: "Indirizzo", sex: "Sesso",
+    height: "Statura", eyes: "Occhi", hair: "Capelli",
+    nationality: "Cittadinanza", issuer: "Rilasciata da", categories: "Categorie",
+    restrictions: "Prescrizioni / codici", region: "Regione", asl: "ASL / distretto",
+    bank: "Banca / emittente", circuit: "Circuito", iban: "IBAN",
+    memberSince: "Cliente dal", balance: "Saldo gift card",
+    barcodeValue: "Codice a barre / QR", barcodeOther: "Altro codice (altro lato)",
+    notes: "Note"
+  };
+  const EXTRA_KEYS = ["surname", "name", "fiscalCode", "issueDate", "validFrom",
+    "birthDate", "birthPlace", "residence", "address", "sex", "height", "eyes",
+    "hair", "nationality", "issuer", "categories", "restrictions", "region",
+    "asl", "bank", "circuit", "iban", "memberSince", "balance", "barcodeOther"];
+  const ALL_KEYS = ["type", "title", "holder", "number", "expiry", "barcodeValue"]
+    .concat(EXTRA_KEYS);
+
+  function clean(s) { return (s || "").replace(/\s+/g, " ").trim(); }
   function titleCaseName(s) {
     return clean(s).toLowerCase().replace(/(^|[\s'’-])(\p{L})/gu,
       (m, p, c) => p + c.toUpperCase());
+  }
+  /* Rimuove CVV/CVC e PIN dal testo: mai estratti, mai mostrati, mai salvati. */
+  function scrubSensitive(text) {
+    return (text || "")
+      .replace(/\b(CVV2?|CVC2?|CID|SECURITY CODE|CODICE DI SICUREZZA)\b[^\d\n]{0,12}\d{3,4}\b/gi,
+        "$1 •••")
+      .replace(/\b(PIN)\b[^\d\n]{0,8}\d{4,6}\b/gi, "$1 ••••");
   }
   function luhn(digits) {
     let sum = 0, alt = false;
@@ -22,8 +50,21 @@
     }
     return digits.length >= 13 && sum % 10 === 0;
   }
-  /* Corregge i classici errori OCR in un codice fiscale (16 caratteri):
-     posizioni numeriche O/Q->0, I/L->1, S->5, B->8; posizioni lettera 0->O, 1->I. */
+  function ibanValid(iban) {
+    const s = (iban || "").replace(/[^A-Z0-9]/g, "");
+    if (!/^[A-Z]{2}\d{2}[A-Z0-9]{11,30}$/.test(s)) return false;
+    const rearranged = s.slice(4) + s.slice(0, 4);
+    let rem = 0;
+    for (const ch of rearranged) {
+      const v = ch >= "0" && ch <= "9" ? ch : String(ch.charCodeAt(0) - 55);
+      for (const d of v) rem = (rem * 10 + (d.charCodeAt(0) - 48)) % 97;
+    }
+    return rem === 1;
+  }
+  function formatIban(s) {
+    return s.replace(/[^A-Z0-9]/g, "").replace(/(.{4})/g, "$1 ").trim();
+  }
+  /* Corregge i classici errori OCR in un codice fiscale (16 caratteri). */
   function fixCf(tok) {
     if (!/^[A-Z0-9]{16}$/.test(tok)) return "";
     const digitPos = { 6: 1, 7: 1, 9: 1, 10: 1, 12: 1, 13: 1, 14: 1 };
@@ -38,10 +79,43 @@
     }
     return /^[A-Z]{6}[0-9]{2}[A-EHLMPRST][0-9]{2}[A-Z][0-9]{3}[A-Z]$/.test(out) ? out : "";
   }
+  /* Cifra di controllo ufficiale del codice fiscale. */
+  function cfChecksumOk(cf) {
+    if (!/^[A-Z0-9]{16}$/.test(cf || "")) return false;
+    const odd = { 0:1,1:0,2:5,3:7,4:9,5:13,6:15,7:17,8:19,9:21,
+      A:1,B:0,C:5,D:7,E:9,F:13,G:15,H:17,I:19,J:21,K:2,L:4,M:18,N:20,O:11,
+      P:3,Q:6,R:8,S:12,T:14,U:16,V:10,W:22,X:25,Y:24,Z:23 };
+    let sum = 0;
+    for (let i = 0; i < 15; i++) {
+      const c = cf[i];
+      sum += i % 2 === 0 ? odd[c] : (c >= "0" && c <= "9"
+        ? c.charCodeAt(0) - 48 : c.charCodeAt(0) - 65);
+    }
+    return String.fromCharCode(65 + (sum % 26)) === cf[15];
+  }
   function findCf(upper) {
     const tokens = upper.replace(/[^A-Z0-9]/g, " ").split(/\s+/);
-    for (const t of tokens) { const cf = fixCf(t); if (cf) return cf; }
-    return "";
+    let fallback = "";
+    for (const t of tokens) {
+      const cf = fixCf(t);
+      if (cf && cfChecksumOk(cf)) return cf;
+      if (cf && !fallback) fallback = cf;
+    }
+    return fallback;
+  }
+  /* Dal CF: anno/mese/giorno di nascita e sesso (giorno > 40 = donna). */
+  function cfBirth(cf) {
+    if (!cf || cf.length !== 16) return null;
+    const months = { A:1,B:2,C:3,D:4,E:5,H:6,L:7,M:8,P:9,R:10,S:11,T:12 };
+    const yy = +cf.slice(6, 8), mo = months[cf[8]];
+    let dd = +cf.slice(9, 11);
+    if (!mo || !dd) return null;
+    const sex = dd > 40 ? "F" : "M";
+    if (dd > 40) dd -= 40;
+    const nowYY = new Date().getFullYear() % 100;
+    const year = yy <= nowYY ? 2000 + yy : 1900 + yy;
+    return { birthDate: String(dd).padStart(2, "0") + "/" +
+      String(mo).padStart(2, "0") + "/" + year, sex };
   }
   function datesIn(text) {
     const out = [];
@@ -58,28 +132,47 @@
   function fmtDate(x) {
     return String(x.d).padStart(2, "0") + "/" + String(x.mo).padStart(2, "0") + "/" + x.y;
   }
-  /* MRZ (CIE / passaporto): righe con <<< . TD1: 3 righe da 30. */
+  /* MRZ CIE (TD1, 3 righe) e passaporto (TD3, 2 righe). */
   function parseMrz(lines) {
     const mrz = lines.map((l) => l.replace(/\s/g, "").toUpperCase())
       .filter((l) => l.includes("<<") && /^[A-Z0-9<]{20,}$/.test(l));
     if (!mrz.length) return null;
     const out = {};
+    const ymd = (s, future) => {
+      const yy = +s.slice(0, 2);
+      const year = future ? 2000 + yy
+        : (yy <= new Date().getFullYear() % 100 ? 2000 + yy : 1900 + yy);
+      return s.slice(4, 6) + "/" + s.slice(2, 4) + "/" + year;
+    };
     for (const line of mrz) {
       const nameMatch = line.match(/^([A-Z]+)<<([A-Z<]+)$/);
       if (nameMatch && !out.holder) {
-        const surname = nameMatch[1].replace(/</g, " ");
-        const name = nameMatch[2].replace(/</g, " ");
-        out.holder = titleCaseName(name + " " + surname);
+        out.surname = titleCaseName(nameMatch[1].replace(/</g, " "));
+        out.name = titleCaseName(nameMatch[2].replace(/</g, " "));
+        out.holder = clean(out.name + " " + out.surname);
       }
+      // TD1 riga2: nascita(0-5) controllo(6) sesso(7) scadenza(8-13) naz.(15-17)
       if (line.length >= 28 && /^\d{6}\d[MF<]\d{6}/.test(line)) {
-        // TD1 riga2: nascita AAMMGG(0-5) controllo(6) sesso(7) scadenza AAMMGG(8-13)
-        const exp = line.slice(8, 14);
-        out.expiry = exp.slice(4, 6) + "/" + exp.slice(2, 4) + "/20" + exp.slice(0, 2);
+        out.birthDate = ymd(line.slice(0, 6), false);
+        if (line[7] === "M" || line[7] === "F") out.sex = line[7];
+        out.expiry = ymd(line.slice(8, 14), true);
+        const nat = line.slice(15, 18).replace(/</g, "");
+        if (/^[A-Z]{3}$/.test(nat)) out.nationality = nat === "ITA" ? "Italiana" : nat;
+      }
+      // TD3 riga2: documento(0-8) controllo(9) naz.(10-12) nascita(13-18)
+      // controllo(19) sesso(20) scadenza(21-26)
+      if (line.length >= 42 && /^[A-Z0-9<]{9}\d[A-Z]{3}\d{6}\d[MF<]\d{6}/.test(line)) {
+        const doc = line.slice(0, 9).replace(/</g, "");
+        if (doc) out.number = doc;
+        out.nationality = line.slice(10, 13) === "ITA" ? "Italiana" : line.slice(10, 13);
+        out.birthDate = ymd(line.slice(13, 19), false);
+        if (line[20] === "M" || line[20] === "F") out.sex = line[20];
+        out.expiry = ymd(line.slice(21, 27), true);
       }
     }
-    // numero documento: riga1 TD1 "IDITA" + numero 9 caratteri (posizioni 5-13)
-    const first = mrz.find((l) => l.length >= 28 && /^I[A-Z<][A-Z]{3}/.test(l));
-    if (first) {
+    const first = mrz.find((l) => l.length >= 28 && l.length < 42 &&
+      /^I[A-Z<][A-Z]{3}/.test(l));
+    if (first && !out.number) {
       const doc = first.slice(5, 14).replace(/</g, "");
       if (/^[A-Z0-9]{5,}$/.test(doc)) out.number = doc;
     }
@@ -87,152 +180,337 @@
   }
 
   function parseOcrText(rawText, typeHint) {
-    const text = (rawText || "").replace(/\r/g, "");
+    const text = scrubSensitive(rawText || "").replace(/\r/g, "");
     const upper = text.toUpperCase();
     const lines = text.split("\n").map(clean).filter(Boolean);
     const upperLines = lines.map((l) => l.toUpperCase());
     const out = { type: "", title: "", holder: "", number: "", expiry: "",
-      barcodeValue: "", notes: "", found: [] };
-    const notes = [];
+      barcodeValue: "", barcodeFormat: "", notes: "", found: [],
+      confidence: {}, conflicts: [] };
+    for (const k of EXTRA_KEYS) out[k] = "";
+    const conf = out.confidence;
+    function set(key, value, c) {
+      value = clean(value);
+      if (!value) return;
+      if (!out[key] || (conf[key] || 0) < c) { out[key] = value; conf[key] = c; }
+    }
 
     /* --- tipo documento --- */
-    if (/PATENTE|DRIVING LICEN[CS]E/.test(upper)) out.type = "license";
-    else if (/TESSERA SANITARIA|CARTA REGIONALE DEI SERVIZI|CODICE FISCALE/.test(upper)) out.type = "health";
-    else if (/CARTA D.?IDENTIT|IDENTITY CARD|REPUBBLICA ITALIANA/.test(upper)) out.type = "identity";
-    else if (/GIFT ?CARD|CARTA REGALO|BUONO/.test(upper)) out.type = "gift";
-    else if (/\bDEBIT\b|BANCOMAT|CARTA DI DEBITO/.test(upper)) out.type = "debit";
-    else if (/VISA|MASTERCARD|MAESTRO|AMERICAN EXPRESS|CREDIT/.test(upper)) out.type = "credit";
-    if (!out.type && typeHint) out.type = typeHint;
+    let type = "", typeConf = 0;
+    if (/PATENTE|DRIVING LICEN[CS]E/.test(upper)) { type = "license"; typeConf = 96; }
+    else if (/CARTA D.?IDENTIT|IDENTITY CARD/.test(upper)) { type = "identity"; typeConf = 96; }
+    else if (/TESSERA SANITARIA|CARTA REGIONALE DEI SERVIZI|CODICE FISCALE/.test(upper)) { type = "health"; typeConf = 96; }
+    else if (/GIFT ?CARD|CARTA REGALO|BUONO (?:ACQUISTO|REGALO)/.test(upper)) { type = "gift"; typeConf = 92; }
+    else if (/\bDEBIT\b|BANCOMAT|CARTA DI DEBITO|PAGOBANCOMAT/.test(upper)) { type = "debit"; typeConf = 92; }
+    else if (/VISA|MASTERCARD|MAESTRO|AMERICAN EXPRESS|CREDIT/.test(upper)) { type = "credit"; typeConf = 90; }
+    else if (/REPUBBLICA ITALIANA/.test(upper)) { type = "identity"; typeConf = 70; }
+    if (!type && typeHint) { type = typeHint; typeConf = 50; }
+    set("type", type, typeConf);
+    const payable = ["credit", "debit", "gift", "payment"].includes(type);
 
     /* --- codice fiscale / tessera sanitaria --- */
     const cf = findCf(upper);
+    if (cf) set("fiscalCode", cf, cfChecksumOk(cf) ? 98 : 82);
     const tessera = (upper.replace(/[^0-9]/g, " ").match(/\b80\d{18}\b/) || [])[0] || "";
-    if (tessera) out.barcodeValue = tessera;
-    if (cf && (out.type === "health" || out.type === "identity" || !out.type)) {
-      out.number = cf;
-      if (!out.type) out.type = "health";
-    } else if (cf) {
-      notes.push("Codice fiscale: " + cf);
+    if (tessera) set("barcodeValue", tessera, 94);
+    if (cf && (type === "health" || !type)) {
+      set("number", cf, cfChecksumOk(cf) ? 96 : 80);
+      if (!type) { type = "health"; set("type", type, 85); }
+    }
+
+    /* --- IBAN (validato mod-97) --- */
+    const ibanCandidates = upper.replace(/[^A-Z0-9]/g, " ").split(/\s+/)
+      .filter((t) => /^[A-Z]{2}\d{2}[A-Z0-9]{11,30}$/.test(t));
+    const ibanJoined = (upper.match(/\b[A-Z]{2}\d{2}(?:[ ]?[A-Z0-9]{4}){3,7}(?:[ ]?[A-Z0-9]{1,3})?\b/g) || [])
+      .map((s) => s.replace(/[^A-Z0-9]/g, ""));
+    for (const cand of ibanCandidates.concat(ibanJoined)) {
+      if (ibanValid(cand)) { set("iban", formatIban(cand), 98); break; }
     }
 
     /* --- numero carta di pagamento / gift (Luhn preferito) --- */
-    if (!out.number || out.type === "credit" || out.type === "debit" ||
-        out.type === "gift" || out.type === "payment") {
+    if (!out.number || payable) {
       const candidates = [];
       const re = /(?:\d[ \-]?){12,18}\d/g;
       let m;
       const flat = upper.replace(/[OQ]/g, "0");
       while ((m = re.exec(flat)) !== null) {
         const digits = m[0].replace(/[^0-9]/g, "");
-        if (digits.length >= 13 && digits.length <= 19 && digits !== tessera) {
+        if (digits.length >= 13 && digits.length <= 19 && digits !== tessera &&
+            !(out.iban && out.iban.replace(/[^0-9]/g, "").includes(digits))) {
           candidates.push(digits);
         }
       }
       const good = candidates.find(luhn) || candidates[0] || "";
-      if (good && (out.type !== "health" || !cf)) out.number = good;
-      if (good && !out.type) out.type = "credit";
+      if (good && (type !== "health" || !cf)) {
+        set("number", good, luhn(good) ? 97 : 72);
+      }
+      if (good && !type) { type = "credit"; set("type", type, 80); }
     }
 
-    /* --- numero patente / identità da etichette numerate --- */
-    if (out.type === "license") {
-      const m5 = upper.match(/(?:^|\n)\s*5[.\s]+([A-Z0-9]{8,12})\b/);
-      if (m5) out.number = m5[1];
-      const cat = upper.match(/(?:^|\n)\s*9[.\s]+([A-Z][A-Z0-9+\s]{0,14})\s*(?:\n|$)/);
-      if (cat) notes.push("Categorie: " + clean(cat[1]));
+    /* --- campi etichettati generici (valore sulla riga o sulla successiva) --- */
+    function labeled(labelRe, valueRe) {
+      for (let i = 0; i < upperLines.length; i++) {
+        const m = upperLines[i].match(labelRe);
+        if (!m) continue;
+        let v = clean(m[1] || "");
+        if (!v && i + 1 < upperLines.length) v = upperLines[i + 1];
+        if (valueRe) {
+          const vm = v.match(valueRe);
+          v = vm ? clean(vm[1] || vm[0]) : "";
+        }
+        if (v) return v;
+      }
+      return "";
     }
-    if (out.type === "identity" && !out.number) {
-      const doc = upper.match(/\b[A-Z]{2}\d{5}[A-Z]{2}\b/) ||
-        upper.match(/\b[A-Z]{2}\d{7}\b/);
-      if (doc) out.number = doc[0];
+    const nameVal = /([A-ZÀ-Þ'’\- ]{2,40})$/;
+    let surname = labeled(/COGNOME[:\s]*(.*)$/, nameVal) ||
+      labeled(/SURNAME[:\s]*(.*)$/, nameVal);
+    let name = labeled(/(?:^|\s)NOME[:\s]*(.*)$/, nameVal) ||
+      labeled(/(?:FIRST ?NAME|GIVEN ?NAMES?)[:\s]*(.*)$/, nameVal);
+    if (surname && /COGNOME|NOME/.test(surname)) surname = "";
+    if (name && /COGNOME/.test(name)) name = "";
+    if (type === "license") {
+      if (!surname) surname = labeled(/^\s*1[.\s]+(.*)$/, nameVal);
+      if (!name) name = labeled(/^\s*2[.\s]+(.*)$/, nameVal);
     }
-    if (out.type === "health" && !out.number && tessera) out.number = tessera;
+    if (surname) set("surname", titleCaseName(surname), 92);
+    if (name) set("name", titleCaseName(name), 92);
+    if (name || surname) {
+      set("holder", titleCaseName(name + " " + surname), 92);
+    }
 
-    /* --- intestatario --- */
-    let surname = "", name = "";
-    for (let i = 0; i < upperLines.length; i++) {
-      const l = upperLines[i];
-      let m;
-      if (!surname && (m = l.match(/COGNOME[:\s]+([A-ZÀ-Þ'’\- ]{2,40})$/))) surname = m[1];
-      else if (!name && (m = l.match(/(?:^|\s)NOME[:\s]+([A-ZÀ-Þ'’\- ]{2,40})$/)) &&
-               !/COGNOME/.test(l)) name = m[1];
-      else if (!surname && (m = l.match(/SURNAME[:\s]+([A-Z'’\- ]{2,40})$/))) surname = m[1];
-      else if (!name && (m = l.match(/(?:FIRST ?NAME|GIVEN ?NAMES?)[:\s]+([A-Z'’\- ]{2,40})$/))) name = m[1];
-      if (out.type === "license") {
-        if (!surname && (m = l.match(/^\s*1[.\s]+([A-ZÀ-Þ'’\- ]{2,40})$/))) surname = m[1];
-        if (!name && (m = l.match(/^\s*2[.\s]+([A-ZÀ-Þ'’\- ]{2,40})$/))) name = m[1];
+    const birthPlace = labeled(/(?:LUOGO DI NASCITA|NATO A|NATA A|PLACE OF BIRTH)[:\s]*(.*)$/,
+      /([A-ZÀ-Þ'’\- ()]{2,50})$/);
+    if (birthPlace && !/\d{2}\//.test(birthPlace)) {
+      set("birthPlace", titleCaseName(birthPlace.replace(/\([A-Z]{2}\)/, "").trim()) +
+        (/\(([A-Z]{2})\)/.test(birthPlace) ? " (" + birthPlace.match(/\(([A-Z]{2})\)/)[1] + ")" : ""), 90);
+    }
+    if (type === "license") {
+      // campo 3: "01/01/1980 ROMA" oppure "ROMA 01/01/1980"
+      const f3 = labeled(/^\s*3[.\s]+(.*)$/);
+      if (f3) {
+        const place = clean(f3.replace(/\d{2}[\/.\-]\d{2}[\/.\-]\d{4}/, ""));
+        if (/^[A-ZÀ-Þ'’\- ]{2,40}$/.test(place)) set("birthPlace", titleCaseName(place), 90);
       }
     }
-    if (name || surname) out.holder = titleCaseName(name + " " + surname);
+    const residence = labeled(/(?:RESIDENZA|DOMICILIO)[:\s]*(.*)$/,
+      /([A-ZÀ-Þ0-9'’\- ,.]{3,70})$/);
+    if (residence) set("residence", titleCaseName(residence), 88);
+    const addressLine = upperLines.find((l) =>
+      /^(VIA|VIALE|PIAZZA|CORSO|LARGO|STRADA|LOCALITÀ|LOCALITA)\s+[A-ZÀ-Þ0-9'’\- ,.]{3,60}$/.test(l));
+    if (addressLine) set("address", titleCaseName(addressLine), 85);
+    const sex = labeled(/(?:SESSO|SEX)[:\s]*([MF])\b/);
+    if (sex) set("sex", sex, 92);
+    const height = labeled(/(?:STATURA|ALTEZZA|HEIGHT)[:\s]*(\d[.,]\d{2}|\d{3})\s*(?:M|CM)?/);
+    if (height) set("height", height.replace(",", ".") + (height.length === 3 ? " cm" : " m"), 88);
+    const eyes = labeled(/(?:OCCHI|EYES)[:\s]*([A-ZÀ-Þ]{3,15})/);
+    if (eyes) set("eyes", titleCaseName(eyes), 85);
+    const hair = labeled(/(?:CAPELLI|HAIR)[:\s]*([A-ZÀ-Þ]{3,15})/);
+    if (hair) set("hair", titleCaseName(hair), 85);
+    const nationality = labeled(/(?:CITTADINANZA|NAZIONALITÀ|NAZIONALITA|NATIONALITY)[:\s]*([A-ZÀ-Þ ]{3,30})$/);
+    if (nationality) set("nationality", titleCaseName(nationality), 90);
+    const issuer = labeled(/(?:RILASCIATA DA|RILASCIATO DA|EMESSA DA|ISSUED BY)[:\s]*(.*)$/,
+      /([A-ZÀ-Þ0-9'’\- ,.]{3,60})$/);
+    if (issuer) set("issuer", titleCaseName(issuer), 88);
+    const comune = labeled(/COMUNE DI\s+([A-ZÀ-Þ'’\- ]{2,40})$/);
+    if (comune && (type === "identity" || !out.issuer)) {
+      set("issuer", "Comune di " + titleCaseName(comune), 85);
+    }
+    const region = labeled(/REGIONE\s+([A-ZÀ-Þ'’\- ]{3,30})$/);
+    if (region) set("region", titleCaseName(region), 88);
+    const asl = labeled(/\bASL[:\s]*([A-ZÀ-Þ0-9'’\- ]{2,40})$/);
+    if (asl) set("asl", "ASL " + titleCaseName(asl), 85);
+    if (type === "license") {
+      const f4c = labeled(/4C[.\s]+([A-ZÀ-Þ0-9'’\- ]{3,40})$/);
+      if (f4c) set("issuer", titleCaseName(f4c), 90);
+      const n5 = labeled(/^\s*5[.\s]+([A-Z0-9]{8,12})\b/);
+      if (n5) set("number", n5, 94);
+      const cat9 = labeled(/^\s*9[.\s]+([A-Z][A-Z0-9+\s]{0,20})$/);
+      if (cat9) set("categories", clean(cat9), 90);
+      const restr0 = labeled(/(?:PRESCRIZIONI|RESTRIZIONI|CODICI|RESTRICTIONS)[:\s]*([0-9., ]{2,40})$/);
+      if (restr0) set("restrictions", clean(restr0), 85);
+      const restr = labeled(/(?:PRESCRIZIONI|RESTRIZIONI|CODICI|RESTRICTIONS)[:\s]*([0-9., ]{2,40})$/);
+      if (restr) set("restrictions", clean(restr), 85);
+    }
+    // retro patente: tabella categorie con date (anche senza tipo noto)
+    {
+      const cats = [];
+      for (const l of upperLines) {
+        const cm = l.match(/^(AM|A1|A2|A|B1|B|C1E|C1|CE|C|D1E|D1|DE|D|BE)\b.*\d{2}[\/.\-]\d{2}[\/.\-]\d{4}/);
+        if (cm && !cats.includes(cm[1])) cats.push(cm[1]);
+      }
+      if (cats.length) {
+        set("categories", cats.join(", "), 88);
+        if (!type) { type = "license"; set("type", type, 78); }
+      }
+    }
+    if (type === "identity") {
+      const doc = upper.match(/\b[A-Z]{2}\d{5}[A-Z]{2}\b/) ||
+        upper.match(/\b[A-Z]{2}\d{7}\b/);
+      if (doc) set("number", doc[0], 94);
+    }
+    if (type === "health" && !out.number && tessera) set("number", tessera, 90);
+
+    /* --- banca / circuito / gift --- */
+    const bankLine = upperLines.find((l) => /BANCA|BANK|POSTEPAY|CASSA/.test(l) && l.length <= 45);
+    if (bankLine && payable) set("bank", titleCaseName(bankLine), 85);
+    const circuit = (upper.match(/\b(VISA|MASTERCARD|MAESTRO|AMERICAN EXPRESS|AMEX|PAGOBANCOMAT|BANCOMAT|CIRRUS|UNIONPAY|JCB)\b/) || [])[1];
+    if (circuit && payable) {
+      set("circuit", titleCaseName(circuit === "AMEX" ? "American Express" : circuit), 92);
+    }
+    const balance = upper.match(/(?:SALDO|BALANCE|VALORE)[:\s]*€?\s*(\d{1,4}[.,]\d{2})\s*€?/);
+    if (balance && type === "gift") set("balance", "€ " + balance[1].replace(".", ","), 85);
+
+    /* --- intestatario euristico carte pagamento --- */
     if (!out.holder) {
-      // carte pagamento: riga tutta maiuscola con 2-4 parole, senza cifre/etichette
-      const skip = /VISA|MASTERCARD|MAESTRO|BANCA|BANK|CREDIT|DEBIT|VALID|THRU|EXPIRES|MEMBER|SINCE|GIFT|CARD|CARTA|PATENTE|SANITARIA|IDENTIT|REPUBBLICA|ITALIANA|GUIDA|EUROPEA|UNIONE/;
+      const skip = /VISA|MASTERCARD|MAESTRO|BANCA|BANK|CREDIT|DEBIT|VALID|THRU|EXPIRES|MEMBER|SINCE|GIFT|CARD|CARTA|PATENTE|SANITARIA|IDENTIT|REPUBBLICA|ITALIANA|GUIDA|EUROPEA|UNIONE|REGIONE|COMUNE/;
       for (const l of upperLines) {
         if (/^[A-ZÀ-Þ'’\-]+(?: [A-ZÀ-Þ'’\-]+){1,3}$/.test(l) && !skip.test(l) &&
             l.length >= 5 && l.length <= 40) {
-          out.holder = titleCaseName(l);
+          set("holder", titleCaseName(l), 65);
           break;
         }
       }
     }
 
-    /* --- scadenze e date --- */
+    /* --- date etichettate --- */
     const dates = datesIn(upper);
-    const labelNear = (keywords) => {
+    const labelNear = (keywords, window) => {
       for (const d of dates) {
-        const before = upper.slice(Math.max(0, d.index - 40), d.index);
+        const before = upper.slice(Math.max(0, d.index - (window || 42)), d.index);
         if (keywords.test(before)) return d;
       }
       return null;
     };
-    const birth = labelNear(/NASCITA|NATO|BIRTH|3[.\s]/);
-    if (birth) notes.push("Data di nascita: " + fmtDate(birth));
-    let expiryDate = labelNear(/SCADENZA|SCADE|VALIDIT|4B|EXPIR/);
-    if (!expiryDate && dates.length) {
+    const birth = labelNear(/NASCITA|NATO|NATA|BIRTH|(?:^|\n)\s*3[.\s]/);
+    if (birth) set("birthDate", fmtDate(birth), 92);
+    const issue = labelNear(/RILASCIO|EMISSIONE|ISSUE|4A[.\s]/);
+    if (issue) set("issueDate", fmtDate(issue), 90);
+    let expiryDate = labelNear(/SCADENZA|SCADE|VALIDIT|4B[.\s]|EXPIR/);
+    if (expiryDate) set("expiry", fmtDate(expiryDate), 92);
+    if (!expiryDate && dates.length && !payable) {
       const future = dates.filter((d) => d.y >= new Date().getFullYear());
-      if (future.length) expiryDate = future.reduce((a, b) => (a.y > b.y ? a : b));
+      if (future.length) {
+        expiryDate = future.reduce((a, b) => (a.y > b.y ? a : b));
+        set("expiry", fmtDate(expiryDate), 68);
+      }
     }
-    if (expiryDate && out.type !== "credit" && out.type !== "debit" &&
-        out.type !== "gift" && out.type !== "payment") {
-      out.expiry = fmtDate(expiryDate);
+    const member = upper.match(/(?:MEMBER SINCE|CLIENTE DAL|VALID FROM|DAL)\s*[:\s]*(\d{2})[\/.\-](\d{2,4})\b/);
+    if (member && payable) {
+      let y = member[2]; if (y.length === 2) y = "20" + y;
+      set("memberSince", member[1] + "/" + y, 85);
     }
-    // scadenza pagamento MM/AA o MM/AAAA
     const payExp = upper.match(/(?:VALID|THRU|SCAD|EXP)[^\d]{0,12}(\d{2})[\/.\-](\d{2,4})\b/) ||
       upper.match(/\b(0[1-9]|1[0-2])[\/](\d{2})\b(?![\/\d])/);
-    if (payExp && (out.type === "credit" || out.type === "debit" ||
-        out.type === "gift" || out.type === "payment" || !out.expiry)) {
+    if (payExp && (payable || !out.expiry)) {
       let y = payExp[2];
       if (y.length === 2) y = "20" + y;
-      out.expiry = payExp[1] + "/" + y;
+      set("expiry", payExp[1] + "/" + y, payable ? 92 : 70);
     }
 
-    /* --- MRZ integra/sostituisce --- */
+    /* --- MRZ: fonte molto affidabile --- */
     const mrz = parseMrz(lines);
     if (mrz) {
-      if (mrz.holder && !out.holder) out.holder = mrz.holder;
-      if (mrz.number && (out.type === "identity" || !out.number)) out.number = mrz.number;
-      if (mrz.expiry && !out.expiry) out.expiry = mrz.expiry;
-      if (!out.type) out.type = "identity";
+      for (const k of Object.keys(mrz)) set(k, mrz[k], 96);
+      if (!type) { type = "identity"; set("type", type, 92); }
+    }
+    /* --- nascita/sesso derivati dal CF se mancanti --- */
+    if (cf && (!out.birthDate || !out.sex)) {
+      const derived = cfBirth(cf);
+      if (derived) {
+        if (!out.birthDate) set("birthDate", derived.birthDate, 72);
+        if (!out.sex) set("sex", derived.sex, 72);
+      }
     }
 
     /* --- titolo suggerito --- */
     const titles = { identity: "Carta d’identità", health: "Carta sanitaria",
       license: "Patente", credit: "Carta di credito", debit: "Carta di debito",
       gift: "Gift card", other: "", payment: "Carta di pagamento" };
-    out.title = titles[out.type] || "";
-    if ((out.type === "credit" || out.type === "debit" || out.type === "gift") &&
-        upperLines.length) {
-      const bank = upperLines.find((l) => /BANCA|BANK/.test(l) && l.length <= 40);
-      if (bank) out.title = titleCaseName(bank);
-    }
+    set("title", titles[type] || "", 80);
+    if (payable && out.bank) set("title", out.bank, 85);
 
-    out.notes = notes.join("\n");
-    for (const k of ["type", "title", "holder", "number", "expiry", "barcodeValue", "notes"]) {
-      if (out[k]) out.found.push(k);
-    }
+    out.notes = buildNotes(out);
+    out.found = ALL_KEYS.filter((k) => out[k]);
     return out;
   }
 
-  const api = { parseOcrText, fixCf, luhn };
+  function buildNotes(o) {
+    const lines = [];
+    for (const k of EXTRA_KEYS) {
+      if (!o[k]) continue;
+      if ((k === "surname" || k === "name") && o.holder) continue;
+      if (k === "fiscalCode" && o.number === o.fiscalCode) continue;
+      if (k === "bank" && o.title === o.bank) continue;
+      lines.push(FIELD_LABELS[k] + ": " + o[k]);
+    }
+    return lines.join("\n");
+  }
+
+  function normVal(v) {
+    return clean(v).toUpperCase().replace(/[^A-Z0-9]/g, "");
+  }
+  /* Merge fronte+retro: vince la confidenza più alta; a pari confidenza il
+     retro per barcode/scandenza/numero (spesso più chiari), il fronte per
+     intestatario/titolo/tipo. I conflitti vengono segnalati, mai nascosti. */
+  function mergeParsed(front, back) {
+    if (!front) return back;
+    if (!back) return front;
+    const out = { barcodeFormat: "", notes: "", found: [], confidence: {},
+      conflicts: [] };
+    for (const k of ALL_KEYS) out[k] = "";
+    const backPreferred = { barcodeValue: 1, expiry: 1, number: 1, iban: 1,
+      fiscalCode: 1, residence: 1, address: 1, categories: 1 };
+    for (const k of ALL_KEYS) {
+      const fv = front[k] || "", bv = back[k] || "";
+      const fc = (front.confidence || {})[k] || (fv ? 60 : 0);
+      const bc = (back.confidence || {})[k] || (bv ? 60 : 0);
+      if (fv && bv && normVal(fv) !== normVal(bv)) {
+        let chosen, side, c;
+        if (fc !== bc) {
+          chosen = fc > bc ? fv : bv; side = fc > bc ? "fronte" : "retro";
+          c = Math.max(fc, bc);
+        } else if (backPreferred[k]) {
+          chosen = bv; side = "retro"; c = bc;
+        } else {
+          chosen = fv; side = "fronte"; c = fc;
+        }
+        out[k] = chosen; out.confidence[k] = c;
+        out.conflicts.push({ field: k, label: FIELD_LABELS[k] || k,
+          front: fv, back: bv, chosen: chosen, side: side });
+        if (k === "barcodeValue") {
+          out.barcodeOther = side === "retro" ? fv : bv;
+          out.confidence.barcodeOther = side === "retro" ? fc : bc;
+          out.barcodeFormat = side === "retro"
+            ? (back.barcodeFormat || "") : (front.barcodeFormat || "");
+        }
+      } else if (fv || bv) {
+        const useFront = fv && (!bv || fc >= bc);
+        out[k] = useFront ? fv : bv;
+        out.confidence[k] = useFront ? fc : bc;
+        if (k === "barcodeValue") {
+          out.barcodeFormat = useFront
+            ? (front.barcodeFormat || "") : (back.barcodeFormat || "");
+        }
+      }
+    }
+    if (!out.barcodeFormat) {
+      out.barcodeFormat = front.barcodeFormat || back.barcodeFormat || "";
+    }
+    // note extra da entrambi i lati, senza duplicati
+    const noteLines = [];
+    for (const src of [buildNotes(out), front.notes || "", back.notes || ""]) {
+      for (const line of src.split("\n")) {
+        if (line && !noteLines.includes(line)) noteLines.push(line);
+      }
+    }
+    out.notes = noteLines.join("\n");
+    out.found = ALL_KEYS.filter((k) => out[k]);
+    return out;
+  }
+
+  const api = { parseOcrText, mergeParsed, scrubSensitive, fixCf, luhn,
+    ibanValid, cfChecksumOk, FIELD_LABELS, ALL_KEYS, EXTRA_KEYS };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   root.NexiOcrParse = api;
 })(typeof window !== "undefined" ? window : globalThis);

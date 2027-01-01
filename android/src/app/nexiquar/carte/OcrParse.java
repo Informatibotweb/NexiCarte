@@ -11,11 +11,63 @@ import java.util.regex.Pattern;
 /**
  * Estrazione dati carta da testo OCR (solo locale, nessuna rete).
  * Stessa logica della versione web (web/ocr-parse.js): tenere allineate.
+ * La mappa contiene i campi, "conf.&lt;campo&gt;" con l'affidabilità 0-100 e,
+ * dopo merge(), "_conflicts" con i conflitti fronte/retro da mostrare.
  * I valori vanno SEMPRE mostrati in anteprima e confermati/modificati
- * dall'utente prima di salvare.
+ * dall'utente prima di salvare. Il CVV non viene mai estratto né mostrato.
  */
 final class OcrParse {
     private OcrParse() {}
+
+    static final String[] EXTRA_KEYS = {"surname", "name", "fiscalCode",
+            "issueDate", "validFrom", "birthDate", "birthPlace", "residence",
+            "address", "sex", "height", "eyes", "hair", "nationality",
+            "issuer", "categories", "restrictions", "region", "asl", "bank",
+            "circuit", "iban", "memberSince", "balance", "barcodeOther"};
+    static final String[] ALL_KEYS = {"type", "title", "holder", "number",
+            "expiry", "barcodeValue", "surname", "name", "fiscalCode",
+            "issueDate", "validFrom", "birthDate", "birthPlace", "residence",
+            "address", "sex", "height", "eyes", "hair", "nationality",
+            "issuer", "categories", "restrictions", "region", "asl", "bank",
+            "circuit", "iban", "memberSince", "balance", "barcodeOther"};
+
+    static String label(String key) {
+        switch (key) {
+            case "type": return "Tipo";
+            case "title": return "Titolo";
+            case "holder": return "Intestatario";
+            case "surname": return "Cognome";
+            case "name": return "Nome";
+            case "number": return "Numero";
+            case "fiscalCode": return "Codice fiscale";
+            case "expiry": return "Scadenza";
+            case "issueDate": return "Data di rilascio";
+            case "validFrom": return "Valida dal";
+            case "birthDate": return "Data di nascita";
+            case "birthPlace": return "Luogo di nascita";
+            case "residence": return "Residenza";
+            case "address": return "Indirizzo";
+            case "sex": return "Sesso";
+            case "height": return "Statura";
+            case "eyes": return "Occhi";
+            case "hair": return "Capelli";
+            case "nationality": return "Cittadinanza";
+            case "issuer": return "Rilasciata da";
+            case "categories": return "Categorie";
+            case "restrictions": return "Prescrizioni / codici";
+            case "region": return "Regione";
+            case "asl": return "ASL / distretto";
+            case "bank": return "Banca / emittente";
+            case "circuit": return "Circuito";
+            case "iban": return "IBAN";
+            case "memberSince": return "Cliente dal";
+            case "balance": return "Saldo gift card";
+            case "barcodeValue": return "Codice a barre / QR";
+            case "barcodeOther": return "Altro codice (altro lato)";
+            case "notes": return "Note";
+            default: return key;
+        }
+    }
 
     static String clean(String s) {
         return s == null ? "" : s.replaceAll("\\s+", " ").trim();
@@ -38,6 +90,15 @@ final class OcrParse {
         return out.toString();
     }
 
+    /** Rimuove CVV/CVC e PIN dal testo: mai estratti, mai mostrati. */
+    static String scrubSensitive(String text) {
+        if (text == null) return "";
+        return text
+                .replaceAll("(?i)\\b(CVV2?|CVC2?|CID|SECURITY CODE|CODICE DI SICUREZZA)\\b[^\\d\\n]{0,12}\\d{3,4}\\b",
+                        "$1 •••")
+                .replaceAll("(?i)\\b(PIN)\\b[^\\d\\n]{0,8}\\d{4,6}\\b", "$1 ••••");
+    }
+
     static boolean luhn(String digits) {
         int sum = 0;
         boolean alt = false;
@@ -49,6 +110,32 @@ final class OcrParse {
             alt = !alt;
         }
         return digits.length() >= 13 && sum % 10 == 0;
+    }
+
+    static boolean ibanValid(String iban) {
+        String s = iban == null ? "" : iban.replaceAll("[^A-Z0-9]", "");
+        if (!s.matches("[A-Z]{2}\\d{2}[A-Z0-9]{11,30}")) return false;
+        String rearranged = s.substring(4) + s.substring(0, 4);
+        int rem = 0;
+        for (int i = 0; i < rearranged.length(); i++) {
+            char ch = rearranged.charAt(i);
+            String v = Character.isDigit(ch) ? String.valueOf(ch)
+                    : String.valueOf(ch - 55);
+            for (int j = 0; j < v.length(); j++) {
+                rem = (rem * 10 + (v.charAt(j) - '0')) % 97;
+            }
+        }
+        return rem == 1;
+    }
+
+    private static String formatIban(String s) {
+        String raw = s.replaceAll("[^A-Z0-9]", "");
+        StringBuilder out = new StringBuilder();
+        for (int i = 0; i < raw.length(); i++) {
+            if (i > 0 && i % 4 == 0) out.append(' ');
+            out.append(raw.charAt(i));
+        }
+        return out.toString();
     }
 
     /** Corregge i classici errori OCR in un codice fiscale (16 caratteri). */
@@ -77,17 +164,35 @@ final class OcrParse {
         return s.matches("[A-Z]{6}[0-9]{2}[A-EHLMPRST][0-9]{2}[A-Z][0-9]{3}[A-Z]") ? s : "";
     }
 
-    private static String findCf(String upper) {
-        for (String t : upper.replaceAll("[^A-Z0-9]", " ").split("\\s+")) {
-            String cf = fixCf(t);
-            if (!cf.isEmpty()) return cf;
+    /** Cifra di controllo ufficiale del codice fiscale. */
+    static boolean cfChecksumOk(String cf) {
+        if (cf == null || !cf.matches("[A-Z0-9]{16}")) return false;
+        int[] oddDigit = {1, 0, 5, 7, 9, 13, 15, 17, 19, 21};
+        int[] oddLetter = {1, 0, 5, 7, 9, 13, 15, 17, 19, 21, 2, 4, 18, 20, 11,
+                3, 6, 8, 12, 14, 16, 10, 22, 25, 24, 23};
+        int sum = 0;
+        for (int i = 0; i < 15; i++) {
+            char c = cf.charAt(i);
+            if (i % 2 == 0) {
+                sum += Character.isDigit(c) ? oddDigit[c - '0'] : oddLetter[c - 'A'];
+            } else {
+                sum += Character.isDigit(c) ? c - '0' : c - 'A';
+            }
         }
-        return "";
+        return (char) ('A' + (sum % 26)) == cf.charAt(15);
     }
 
-    private static final class DateHit {
-        int d, mo, y, index;
+    private static String findCf(String upper) {
+        String fallback = "";
+        for (String t : upper.replaceAll("[^A-Z0-9]", " ").split("\\s+")) {
+            String cf = fixCf(t);
+            if (!cf.isEmpty() && cfChecksumOk(cf)) return cf;
+            if (!cf.isEmpty() && fallback.isEmpty()) fallback = cf;
+        }
+        return fallback;
     }
+
+    private static final class DateHit { int d, mo, y, index; }
 
     private static List<DateHit> datesIn(String text) {
         List<DateHit> out = new ArrayList<>();
@@ -109,7 +214,14 @@ final class OcrParse {
         return String.format("%02d/%02d/%d", x.d, x.mo, x.y);
     }
 
-    /** MRZ (CIE / passaporto): righe con &lt;&lt;&lt;. TD1: 3 righe da 30. */
+    private static String ymd(String s, boolean future) {
+        int yy = Integer.parseInt(s.substring(0, 2));
+        int nowYY = Calendar.getInstance().get(Calendar.YEAR) % 100;
+        int year = future ? 2000 + yy : (yy <= nowYY ? 2000 + yy : 1900 + yy);
+        return s.substring(4, 6) + "/" + s.substring(2, 4) + "/" + year;
+    }
+
+    /** MRZ CIE (TD1) e passaporto (TD3). */
     private static Map<String, String> parseMrz(List<String> lines) {
         List<String> mrz = new ArrayList<>();
         for (String l : lines) {
@@ -121,22 +233,40 @@ final class OcrParse {
         for (String line : mrz) {
             Matcher nm = Pattern.compile("^([A-Z]+)<<([A-Z<]+)$").matcher(line);
             if (nm.matches() && !out.containsKey("holder")) {
-                out.put("holder", titleCaseName(
-                        nm.group(2).replace('<', ' ') + " " + nm.group(1).replace('<', ' ')));
+                out.put("surname", titleCaseName(nm.group(1).replace('<', ' ')));
+                out.put("name", titleCaseName(nm.group(2).replace('<', ' ')));
+                out.put("holder", clean(out.get("name") + " " + out.get("surname")));
             }
-            if (line.length() >= 28
+            if (line.length() >= 28 && line.length() < 42
                     && Pattern.compile("^\\d{6}\\d[MF<]\\d{6}").matcher(line).find()) {
-                // TD1 riga2: nascita AAMMGG(0-5) controllo(6) sesso(7) scadenza(8-13)
-                String exp = line.substring(8, 14);
-                out.put("expiry", exp.substring(4, 6) + "/" + exp.substring(2, 4)
-                        + "/20" + exp.substring(0, 2));
+                out.put("birthDate", ymd(line.substring(0, 6), false));
+                char sex = line.charAt(7);
+                if (sex == 'M' || sex == 'F') out.put("sex", String.valueOf(sex));
+                out.put("expiry", ymd(line.substring(8, 14), true));
+                String nat = line.substring(15, 18).replace("<", "");
+                if (nat.matches("[A-Z]{3}")) {
+                    out.put("nationality", nat.equals("ITA") ? "Italiana" : nat);
+                }
+            }
+            if (line.length() >= 42 && Pattern.compile(
+                    "^[A-Z0-9<]{9}\\d[A-Z]{3}\\d{6}\\d[MF<]\\d{6}").matcher(line).find()) {
+                String doc = line.substring(0, 9).replace("<", "");
+                if (!doc.isEmpty()) out.put("number", doc);
+                String nat = line.substring(10, 13);
+                out.put("nationality", nat.equals("ITA") ? "Italiana" : nat);
+                out.put("birthDate", ymd(line.substring(13, 19), false));
+                char sex = line.charAt(20);
+                if (sex == 'M' || sex == 'F') out.put("sex", String.valueOf(sex));
+                out.put("expiry", ymd(line.substring(21, 27), true));
             }
         }
         for (String line : mrz) {
-            if (line.length() >= 28
+            if (line.length() >= 28 && line.length() < 42
                     && Pattern.compile("^I[A-Z<][A-Z]{3}").matcher(line).find()) {
                 String doc = line.substring(5, 14).replace("<", "");
-                if (doc.matches("[A-Z0-9]{5,}")) out.put("number", doc);
+                if (doc.matches("[A-Z0-9]{5,}") && !out.containsKey("number")) {
+                    out.put("number", doc);
+                }
                 break;
             }
         }
@@ -148,8 +278,66 @@ final class OcrParse {
         return m.find() ? m.group(1) : "";
     }
 
+    private static void set(Map<String, String> out, String key, String value,
+                            int conf) {
+        value = clean(value);
+        if (value.isEmpty()) return;
+        String cur = out.get(key);
+        int curConf = confOf(out, key);
+        if (cur == null || cur.isEmpty() || curConf < conf) {
+            out.put(key, value);
+            out.put("conf." + key, String.valueOf(conf));
+        }
+    }
+
+    static int confOf(Map<String, String> m, String key) {
+        if (m == null) return 0;
+        String v = m.get("conf." + key);
+        if (v == null || v.isEmpty()) {
+            String val = m.get(key);
+            return val != null && !val.isEmpty() ? 60 : 0;
+        }
+        try { return Integer.parseInt(v); } catch (Exception e) { return 0; }
+    }
+
+    /** Valore etichettato: sulla stessa riga o sulla successiva. */
+    private static String labeled(List<String> upperLines, String labelRe,
+                                  String valueRe) {
+        Pattern lp = Pattern.compile(labelRe);
+        for (int i = 0; i < upperLines.size(); i++) {
+            Matcher m = lp.matcher(upperLines.get(i));
+            if (!m.find()) continue;
+            String v = m.groupCount() >= 1 && m.group(1) != null
+                    ? clean(m.group(1)) : "";
+            if (v.isEmpty() && i + 1 < upperLines.size()) {
+                v = upperLines.get(i + 1);
+            }
+            if (valueRe != null) {
+                Matcher vm = Pattern.compile(valueRe).matcher(v);
+                v = vm.find() ? clean(vm.groupCount() >= 1 && vm.group(1) != null
+                        ? vm.group(1) : vm.group()) : "";
+            }
+            if (!v.isEmpty()) return v;
+        }
+        return "";
+    }
+
+    static String buildNotes(Map<String, String> o) {
+        List<String> lines = new ArrayList<>();
+        for (String k : EXTRA_KEYS) {
+            String v = o.get(k);
+            if (v == null || v.isEmpty()) continue;
+            if ((k.equals("surname") || k.equals("name"))
+                    && !clean(o.get("holder")).isEmpty()) continue;
+            if (k.equals("fiscalCode") && v.equals(o.get("number"))) continue;
+            if (k.equals("bank") && v.equals(o.get("title"))) continue;
+            lines.add(label(k) + ": " + v);
+        }
+        return String.join("\n", lines);
+    }
+
     static Map<String, String> parse(String rawText, String typeHint) {
-        String text = rawText == null ? "" : rawText.replace("\r", "");
+        String text = scrubSensitive(rawText == null ? "" : rawText).replace("\r", "");
         String upper = text.toUpperCase();
         List<String> lines = new ArrayList<>();
         List<String> upperLines = new ArrayList<>();
@@ -158,131 +346,245 @@ final class OcrParse {
             if (!c.isEmpty()) { lines.add(c); upperLines.add(c.toUpperCase()); }
         }
         Map<String, String> out = new LinkedHashMap<>();
-        out.put("type", ""); out.put("title", ""); out.put("holder", "");
-        out.put("number", ""); out.put("expiry", "");
-        out.put("barcodeValue", ""); out.put("notes", "");
-        List<String> notes = new ArrayList<>();
+        for (String k : ALL_KEYS) out.put(k, "");
+        out.put("barcodeFormat", "");
+        out.put("notes", "");
+        out.put("_conflicts", "");
 
         // --- tipo documento ---
         String type = "";
-        if (Pattern.compile("PATENTE|DRIVING LICEN[CS]E").matcher(upper).find()) type = "license";
-        else if (Pattern.compile("TESSERA SANITARIA|CARTA REGIONALE DEI SERVIZI|CODICE FISCALE")
-                .matcher(upper).find()) type = "health";
-        else if (Pattern.compile("CARTA D.?IDENTIT|IDENTITY CARD|REPUBBLICA ITALIANA")
-                .matcher(upper).find()) type = "identity";
-        else if (Pattern.compile("GIFT ?CARD|CARTA REGALO|BUONO").matcher(upper).find()) type = "gift";
-        else if (Pattern.compile("\\bDEBIT\\b|BANCOMAT|CARTA DI DEBITO").matcher(upper).find()) type = "debit";
-        else if (Pattern.compile("VISA|MASTERCARD|MAESTRO|AMERICAN EXPRESS|CREDIT")
-                .matcher(upper).find()) type = "credit";
-        if (type.isEmpty() && typeHint != null) type = typeHint;
-        out.put("type", type);
+        int typeConf = 0;
+        if (has(upper, "PATENTE|DRIVING LICEN[CS]E")) { type = "license"; typeConf = 96; }
+        else if (has(upper, "CARTA D.?IDENTIT|IDENTITY CARD")) { type = "identity"; typeConf = 96; }
+        else if (has(upper, "TESSERA SANITARIA|CARTA REGIONALE DEI SERVIZI|CODICE FISCALE")) { type = "health"; typeConf = 96; }
+        else if (has(upper, "GIFT ?CARD|CARTA REGALO|BUONO (?:ACQUISTO|REGALO)")) { type = "gift"; typeConf = 92; }
+        else if (has(upper, "\\bDEBIT\\b|BANCOMAT|CARTA DI DEBITO|PAGOBANCOMAT")) { type = "debit"; typeConf = 92; }
+        else if (has(upper, "VISA|MASTERCARD|MAESTRO|AMERICAN EXPRESS|CREDIT")) { type = "credit"; typeConf = 90; }
+        else if (has(upper, "REPUBBLICA ITALIANA")) { type = "identity"; typeConf = 70; }
+        if (type.isEmpty() && typeHint != null && !typeHint.isEmpty()) {
+            type = typeHint; typeConf = 50;
+        }
+        set(out, "type", type, typeConf);
+        boolean payable = type.equals("credit") || type.equals("debit")
+                || type.equals("gift") || type.equals("payment");
 
         // --- codice fiscale / tessera sanitaria ---
         String cf = findCf(upper);
+        if (!cf.isEmpty()) set(out, "fiscalCode", cf, cfChecksumOk(cf) ? 98 : 82);
         String tessera = group(upper.replaceAll("[^0-9]", " "), "\\b(80\\d{18})\\b");
-        if (!tessera.isEmpty()) out.put("barcodeValue", tessera);
-        if (!cf.isEmpty() && (type.equals("health") || type.equals("identity")
-                || type.isEmpty())) {
-            out.put("number", cf);
-            if (type.isEmpty()) { type = "health"; out.put("type", type); }
-        } else if (!cf.isEmpty()) {
-            notes.add("Codice fiscale: " + cf);
+        if (!tessera.isEmpty()) set(out, "barcodeValue", tessera, 94);
+        if (!cf.isEmpty() && (type.equals("health") || type.isEmpty())) {
+            set(out, "number", cf, cfChecksumOk(cf) ? 96 : 80);
+            if (type.isEmpty()) { type = "health"; set(out, "type", type, 85); }
+        }
+
+        // --- IBAN (validato mod-97) ---
+        List<String> ibanCands = new ArrayList<>();
+        for (String t : upper.replaceAll("[^A-Z0-9]", " ").split("\\s+")) {
+            if (t.matches("[A-Z]{2}\\d{2}[A-Z0-9]{11,30}")) ibanCands.add(t);
+        }
+        Matcher ibanM = Pattern.compile(
+                "\\b[A-Z]{2}\\d{2}(?:[ ]?[A-Z0-9]{4}){3,7}(?:[ ]?[A-Z0-9]{1,3})?\\b")
+                .matcher(upper);
+        while (ibanM.find()) ibanCands.add(ibanM.group().replaceAll("[^A-Z0-9]", ""));
+        for (String cand : ibanCands) {
+            if (ibanValid(cand)) { set(out, "iban", formatIban(cand), 98); break; }
         }
 
         // --- numero carta di pagamento / gift (Luhn preferito) ---
-        if (out.get("number").isEmpty() || type.equals("credit") || type.equals("debit")
-                || type.equals("gift") || type.equals("payment")) {
+        if (out.get("number").isEmpty() || payable) {
             List<String> candidates = new ArrayList<>();
             Matcher m = Pattern.compile("(?:\\d[ \\-]?){12,18}\\d")
                     .matcher(upper.replaceAll("[OQ]", "0"));
+            String ibanDigits = out.get("iban").replaceAll("[^0-9]", "");
             while (m.find()) {
                 String digits = m.group().replaceAll("[^0-9]", "");
                 if (digits.length() >= 13 && digits.length() <= 19
-                        && !digits.equals(tessera)) candidates.add(digits);
+                        && !digits.equals(tessera)
+                        && !(ibanDigits.contains(digits) && !digits.isEmpty())) {
+                    candidates.add(digits);
+                }
             }
             String good = "";
             for (String c : candidates) if (luhn(c)) { good = c; break; }
             if (good.isEmpty() && !candidates.isEmpty()) good = candidates.get(0);
             if (!good.isEmpty() && (!type.equals("health") || cf.isEmpty())) {
-                out.put("number", good);
+                set(out, "number", good, luhn(good) ? 97 : 72);
             }
-            if (!good.isEmpty() && type.isEmpty()) { type = "credit"; out.put("type", type); }
+            if (!good.isEmpty() && type.isEmpty()) {
+                type = "credit"; set(out, "type", type, 80);
+            }
         }
 
-        // --- numero patente / identità da etichette numerate ---
-        if (type.equals("license")) {
-            String n5 = group(upper, "(?:^|\\n)\\s*5[.\\s]+([A-Z0-9]{8,12})\\b");
-            if (!n5.isEmpty()) out.put("number", n5);
-            String cat = group(upper, "(?:^|\\n)\\s*9[.\\s]+([A-Z][A-Z0-9+\\s]{0,14})\\s*(?:\\n|$)");
-            if (!cat.isEmpty()) notes.add("Categorie: " + clean(cat));
+        // --- campi etichettati ---
+        String nameVal = "([A-ZÀ-Þ'’\\- ]{2,40})$";
+        String surname = labeled(upperLines, "COGNOME[:\\s]*(.*)$", nameVal);
+        if (surname.isEmpty()) surname = labeled(upperLines, "SURNAME[:\\s]*(.*)$", nameVal);
+        String name = labeled(upperLines, "(?:^|\\s)NOME[:\\s]*(.*)$", nameVal);
+        if (name.isEmpty()) {
+            name = labeled(upperLines, "(?:FIRST ?NAME|GIVEN ?NAMES?)[:\\s]*(.*)$", nameVal);
         }
-        if (type.equals("identity") && out.get("number").isEmpty()) {
+        if (surname.contains("COGNOME") || surname.contains("NOME")) surname = "";
+        if (name.contains("COGNOME")) name = "";
+        if (type.equals("license")) {
+            if (surname.isEmpty()) surname = labeled(upperLines, "^\\s*1[.\\s]+(.*)$", nameVal);
+            if (name.isEmpty()) name = labeled(upperLines, "^\\s*2[.\\s]+(.*)$", nameVal);
+        }
+        if (!surname.isEmpty()) set(out, "surname", titleCaseName(surname), 92);
+        if (!name.isEmpty()) set(out, "name", titleCaseName(name), 92);
+        if (!name.isEmpty() || !surname.isEmpty()) {
+            set(out, "holder", titleCaseName(name + " " + surname), 92);
+        }
+
+        String birthPlace = labeled(upperLines,
+                "(?:LUOGO DI NASCITA|NATO A|NATA A|PLACE OF BIRTH)[:\\s]*(.*)$",
+                "([A-ZÀ-Þ'’\\- ()]{2,50})$");
+        if (!birthPlace.isEmpty() && !birthPlace.matches(".*\\d{2}/.*")) {
+            String prov = group(birthPlace, "\\(([A-Z]{2})\\)");
+            String place = titleCaseName(birthPlace.replaceAll("\\([A-Z]{2}\\)", ""));
+            set(out, "birthPlace", place + (prov.isEmpty() ? "" : " (" + prov + ")"), 90);
+        }
+        if (type.equals("license")) {
+            String f3 = labeled(upperLines, "^\\s*3[.\\s]+(.*)$", null);
+            if (!f3.isEmpty()) {
+                String place = clean(f3.replaceAll("\\d{2}[/.\\-]\\d{2}[/.\\-]\\d{4}", ""));
+                if (place.matches("[A-ZÀ-Þ'’\\- ]{2,40}")) {
+                    set(out, "birthPlace", titleCaseName(place), 90);
+                }
+            }
+        }
+        String residence = labeled(upperLines, "(?:RESIDENZA|DOMICILIO)[:\\s]*(.*)$",
+                "([A-ZÀ-Þ0-9'’\\- ,.]{3,70})$");
+        if (!residence.isEmpty()) set(out, "residence", titleCaseName(residence), 88);
+        for (String l : upperLines) {
+            if (l.matches("^(VIA|VIALE|PIAZZA|CORSO|LARGO|STRADA|LOCALITÀ|LOCALITA)\\s+[A-ZÀ-Þ0-9'’\\- ,.]{3,60}$")) {
+                set(out, "address", titleCaseName(l), 85);
+                break;
+            }
+        }
+        String sex = labeled(upperLines, "(?:SESSO|SEX)[:\\s]*([MF])\\b", null);
+        if (!sex.isEmpty()) set(out, "sex", sex, 92);
+        String height = labeled(upperLines,
+                "(?:STATURA|ALTEZZA|HEIGHT)[:\\s]*(\\d[.,]\\d{2}|\\d{3})\\s*(?:M|CM)?", null);
+        if (!height.isEmpty()) {
+            set(out, "height", height.replace(",", ".")
+                    + (height.length() == 3 ? " cm" : " m"), 88);
+        }
+        String eyes = labeled(upperLines, "(?:OCCHI|EYES)[:\\s]*([A-ZÀ-Þ]{3,15})", null);
+        if (!eyes.isEmpty()) set(out, "eyes", titleCaseName(eyes), 85);
+        String hair = labeled(upperLines, "(?:CAPELLI|HAIR)[:\\s]*([A-ZÀ-Þ]{3,15})", null);
+        if (!hair.isEmpty()) set(out, "hair", titleCaseName(hair), 85);
+        String nationality = labeled(upperLines,
+                "(?:CITTADINANZA|NAZIONALITÀ|NAZIONALITA|NATIONALITY)[:\\s]*([A-ZÀ-Þ ]{3,30})$", null);
+        if (!nationality.isEmpty()) set(out, "nationality", titleCaseName(nationality), 90);
+        String issuer = labeled(upperLines,
+                "(?:RILASCIATA DA|RILASCIATO DA|EMESSA DA|ISSUED BY)[:\\s]*(.*)$",
+                "([A-ZÀ-Þ0-9'’\\- ,.]{3,60})$");
+        if (!issuer.isEmpty()) set(out, "issuer", titleCaseName(issuer), 88);
+        String comune = labeled(upperLines, "COMUNE DI\\s+([A-ZÀ-Þ'’\\- ]{2,40})$", null);
+        if (!comune.isEmpty() && (type.equals("identity") || out.get("issuer").isEmpty())) {
+            set(out, "issuer", "Comune di " + titleCaseName(comune), 85);
+        }
+        String region = labeled(upperLines, "REGIONE\\s+([A-ZÀ-Þ'’\\- ]{3,30})$", null);
+        if (!region.isEmpty()) set(out, "region", titleCaseName(region), 88);
+        String asl = labeled(upperLines, "\\bASL[:\\s]*([A-ZÀ-Þ0-9'’\\- ]{2,40})$", null);
+        if (!asl.isEmpty()) set(out, "asl", "ASL " + titleCaseName(asl), 85);
+        if (type.equals("license")) {
+            String f4c = labeled(upperLines, "4C[.\\s]+([A-ZÀ-Þ0-9'’\\- ]{3,40})$", null);
+            if (!f4c.isEmpty()) set(out, "issuer", titleCaseName(f4c), 90);
+            String n5 = labeled(upperLines, "^\\s*5[.\\s]+([A-Z0-9]{8,12})\\b", null);
+            if (!n5.isEmpty()) set(out, "number", n5, 94);
+            String cat9 = labeled(upperLines, "^\\s*9[.\\s]+([A-Z][A-Z0-9+\\s]{0,20})$", null);
+            if (!cat9.isEmpty()) set(out, "categories", clean(cat9), 90);
+            String restr = labeled(upperLines,
+                    "(?:PRESCRIZIONI|RESTRIZIONI|CODICI|RESTRICTIONS)[:\\s]*([0-9., ]{2,40})$", null);
+            if (!restr.isEmpty()) set(out, "restrictions", clean(restr), 85);
+        }
+        // retro patente: tabella categorie con date (anche senza tipo noto)
+        List<String> cats = new ArrayList<>();
+        for (String l : upperLines) {
+            Matcher cm = Pattern.compile(
+                    "^(AM|A1|A2|A|B1|B|C1E|C1|CE|C|D1E|D1|DE|D|BE)\\b.*\\d{2}[/.\\-]\\d{2}[/.\\-]\\d{4}")
+                    .matcher(l);
+            if (cm.find() && !cats.contains(cm.group(1))) cats.add(cm.group(1));
+        }
+        if (!cats.isEmpty()) {
+            set(out, "categories", String.join(", ", cats), 88);
+            if (type.isEmpty()) { type = "license"; set(out, "type", type, 78); }
+        }
+        if (type.equals("identity")) {
             String doc = group(upper, "\\b([A-Z]{2}\\d{5}[A-Z]{2})\\b");
             if (doc.isEmpty()) doc = group(upper, "\\b([A-Z]{2}\\d{7})\\b");
-            if (!doc.isEmpty()) out.put("number", doc);
+            if (!doc.isEmpty()) set(out, "number", doc, 94);
         }
         if (type.equals("health") && out.get("number").isEmpty() && !tessera.isEmpty()) {
-            out.put("number", tessera);
+            set(out, "number", tessera, 90);
         }
 
-        // --- intestatario ---
-        String surname = "", name = "";
-        for (String l : upperLines) {
-            String m;
-            if (surname.isEmpty() && !(m = group(l,
-                    "COGNOME[:\\s]+([A-ZÀ-Þ'’\\- ]{2,40})$")).isEmpty()) surname = m;
-            else if (name.isEmpty() && !l.contains("COGNOME") && !(m = group(l,
-                    "(?:^|\\s)NOME[:\\s]+([A-ZÀ-Þ'’\\- ]{2,40})$")).isEmpty()) name = m;
-            else if (surname.isEmpty() && !(m = group(l,
-                    "SURNAME[:\\s]+([A-Z'’\\- ]{2,40})$")).isEmpty()) surname = m;
-            else if (name.isEmpty() && !(m = group(l,
-                    "(?:FIRST ?NAME|GIVEN ?NAMES?)[:\\s]+([A-Z'’\\- ]{2,40})$")).isEmpty()) name = m;
-            if (type.equals("license")) {
-                if (surname.isEmpty() && !(m = group(l,
-                        "^\\s*1[.\\s]+([A-ZÀ-Þ'’\\- ]{2,40})$")).isEmpty()) surname = m;
-                if (name.isEmpty() && !(m = group(l,
-                        "^\\s*2[.\\s]+([A-ZÀ-Þ'’\\- ]{2,40})$")).isEmpty()) name = m;
+        // --- banca / circuito / gift ---
+        if (payable) {
+            for (String l : upperLines) {
+                if ((l.contains("BANCA") || l.contains("BANK")
+                        || l.contains("POSTEPAY") || l.contains("CASSA"))
+                        && l.length() <= 45) {
+                    set(out, "bank", titleCaseName(l), 85);
+                    break;
+                }
+            }
+            String circuit = group(upper,
+                    "\\b(VISA|MASTERCARD|MAESTRO|AMERICAN EXPRESS|AMEX|PAGOBANCOMAT|BANCOMAT|CIRRUS|UNIONPAY|JCB)\\b");
+            if (!circuit.isEmpty()) {
+                set(out, "circuit",
+                        titleCaseName(circuit.equals("AMEX") ? "American Express" : circuit), 92);
             }
         }
-        if (!name.isEmpty() || !surname.isEmpty()) {
-            out.put("holder", titleCaseName(name + " " + surname));
+        if (type.equals("gift")) {
+            String balance = group(upper,
+                    "(?:SALDO|BALANCE|VALORE)[:\\s]*€?\\s*(\\d{1,4}[.,]\\d{2})\\s*€?");
+            if (!balance.isEmpty()) {
+                set(out, "balance", "€ " + balance.replace(".", ","), 85);
+            }
         }
+
+        // --- intestatario euristico carte pagamento ---
         if (out.get("holder").isEmpty()) {
             Pattern skip = Pattern.compile("VISA|MASTERCARD|MAESTRO|BANCA|BANK|CREDIT|DEBIT"
                     + "|VALID|THRU|EXPIRES|MEMBER|SINCE|GIFT|CARD|CARTA|PATENTE|SANITARIA"
-                    + "|IDENTIT|REPUBBLICA|ITALIANA|GUIDA|EUROPEA|UNIONE");
+                    + "|IDENTIT|REPUBBLICA|ITALIANA|GUIDA|EUROPEA|UNIONE|REGIONE|COMUNE");
             for (String l : upperLines) {
                 if (l.matches("[A-ZÀ-Þ'’\\-]+(?: [A-ZÀ-Þ'’\\-]+){1,3}")
                         && !skip.matcher(l).find()
                         && l.length() >= 5 && l.length() <= 40) {
-                    out.put("holder", titleCaseName(l));
+                    set(out, "holder", titleCaseName(l), 65);
                     break;
                 }
             }
         }
 
-        // --- scadenze e date ---
+        // --- date etichettate ---
         List<DateHit> dates = datesIn(upper);
-        DateHit birth = null, expiryDate = null;
-        for (DateHit d : dates) {
-            String before = upper.substring(Math.max(0, d.index - 40), d.index);
-            if (birth == null && Pattern.compile("NASCITA|NATO|BIRTH|3[.\\s]")
-                    .matcher(before).find()) birth = d;
-            if (expiryDate == null && Pattern.compile("SCADENZA|SCADE|VALIDIT|4B|EXPIR")
-                    .matcher(before).find()) expiryDate = d;
-        }
-        if (birth != null) notes.add("Data di nascita: " + fmtDate(birth));
-        if (expiryDate == null && !dates.isEmpty()) {
+        DateHit birth = labelNear(upper, dates, "NASCITA|NATO|NATA|BIRTH|(?:^|\\n)\\s*3[.\\s]");
+        if (birth != null) set(out, "birthDate", fmtDate(birth), 92);
+        DateHit issue = labelNear(upper, dates, "RILASCIO|EMISSIONE|ISSUE|4A[.\\s]");
+        if (issue != null) set(out, "issueDate", fmtDate(issue), 90);
+        DateHit expiryDate = labelNear(upper, dates, "SCADENZA|SCADE|VALIDIT|4B[.\\s]|EXPIR");
+        if (expiryDate != null) set(out, "expiry", fmtDate(expiryDate), 92);
+        if (expiryDate == null && !dates.isEmpty() && !payable) {
             int thisYear = Calendar.getInstance().get(Calendar.YEAR);
+            DateHit future = null;
             for (DateHit d : dates) {
-                if (d.y >= thisYear && (expiryDate == null || d.y > expiryDate.y)) {
-                    expiryDate = d;
-                }
+                if (d.y >= thisYear && (future == null || d.y > future.y)) future = d;
             }
+            if (future != null) set(out, "expiry", fmtDate(future), 68);
         }
-        boolean payable = type.equals("credit") || type.equals("debit")
-                || type.equals("gift") || type.equals("payment");
-        if (expiryDate != null && !payable) out.put("expiry", fmtDate(expiryDate));
+        Matcher member = Pattern.compile(
+                "(?:MEMBER SINCE|CLIENTE DAL|VALID FROM|DAL)\\s*[:\\s]*(\\d{2})[/.\\-](\\d{2,4})\\b")
+                .matcher(upper);
+        if (member.find() && payable) {
+            String y = member.group(2);
+            if (y.length() == 2) y = "20" + y;
+            set(out, "memberSince", member.group(1) + "/" + y, 85);
+        }
         Matcher payExp = Pattern.compile(
                 "(?:VALID|THRU|SCAD|EXP)[^\\d]{0,12}(\\d{2})[/.\\-](\\d{2,4})\\b")
                 .matcher(upper);
@@ -295,23 +597,40 @@ final class OcrParse {
         }
         if (!payMo.isEmpty() && (payable || out.get("expiry").isEmpty())) {
             if (payY.length() == 2) payY = "20" + payY;
-            out.put("expiry", payMo + "/" + payY);
+            set(out, "expiry", payMo + "/" + payY, payable ? 92 : 70);
         }
 
-        // --- MRZ integra/sostituisce ---
+        // --- MRZ: fonte molto affidabile ---
         Map<String, String> mrz = parseMrz(lines);
         if (mrz != null) {
-            if (mrz.containsKey("holder") && out.get("holder").isEmpty()) {
-                out.put("holder", mrz.get("holder"));
+            for (Map.Entry<String, String> e : mrz.entrySet()) {
+                set(out, e.getKey(), e.getValue(), 96);
             }
-            if (mrz.containsKey("number")
-                    && (type.equals("identity") || out.get("number").isEmpty())) {
-                out.put("number", mrz.get("number"));
+            if (type.isEmpty()) { type = "identity"; set(out, "type", type, 92); }
+        }
+        // --- nascita/sesso derivati dal CF se mancanti ---
+        if (!cf.isEmpty() && (out.get("birthDate").isEmpty()
+                || out.get("sex").isEmpty())) {
+            Map<String, Integer> months = new LinkedHashMap<>();
+            String monthLetters = "ABCDEHLMPRST";
+            int[] monthNums = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12};
+            for (int i = 0; i < monthLetters.length(); i++) {
+                months.put(String.valueOf(monthLetters.charAt(i)), monthNums[i]);
             }
-            if (mrz.containsKey("expiry") && out.get("expiry").isEmpty()) {
-                out.put("expiry", mrz.get("expiry"));
+            Integer mo = months.get(String.valueOf(cf.charAt(8)));
+            int dd = Integer.parseInt(cf.substring(9, 11));
+            if (mo != null && dd > 0) {
+                String sx = dd > 40 ? "F" : "M";
+                if (dd > 40) dd -= 40;
+                int yy = Integer.parseInt(cf.substring(6, 8));
+                int nowYY = Calendar.getInstance().get(Calendar.YEAR) % 100;
+                int year = yy <= nowYY ? 2000 + yy : 1900 + yy;
+                if (out.get("birthDate").isEmpty()) {
+                    set(out, "birthDate",
+                            String.format("%02d/%02d/%d", dd, mo, year), 72);
+                }
+                if (out.get("sex").isEmpty()) set(out, "sex", sx, 72);
             }
-            if (type.isEmpty()) { type = "identity"; out.put("type", type); }
         }
 
         // --- titolo suggerito ---
@@ -324,22 +643,105 @@ final class OcrParse {
         titles.put("gift", "Gift card");
         titles.put("payment", "Carta di pagamento");
         titles.put("other", "");
-        out.put("title", titles.containsKey(type) ? titles.get(type) : "");
-        if (type.equals("credit") || type.equals("debit") || type.equals("gift")) {
-            for (String l : upperLines) {
-                if ((l.contains("BANCA") || l.contains("BANK")) && l.length() <= 40) {
-                    out.put("title", titleCaseName(l));
-                    break;
+        set(out, "title", titles.containsKey(type) ? titles.get(type) : "", 80);
+        if (payable && !out.get("bank").isEmpty()) {
+            set(out, "title", out.get("bank"), 85);
+        }
+        out.put("notes", buildNotes(out));
+        return out;
+    }
+
+    private static boolean has(String text, String regex) {
+        return Pattern.compile(regex).matcher(text).find();
+    }
+
+    private static DateHit labelNear(String upper, List<DateHit> dates,
+                                     String keywords) {
+        Pattern kp = Pattern.compile(keywords);
+        for (DateHit d : dates) {
+            String before = upper.substring(Math.max(0, d.index - 42), d.index);
+            if (kp.matcher(before).find()) return d;
+        }
+        return null;
+    }
+
+    private static String normVal(String v) {
+        return clean(v).toUpperCase().replaceAll("[^A-Z0-9]", "");
+    }
+
+    /**
+     * Merge fronte+retro: vince la confidenza più alta; a pari confidenza il
+     * retro per barcode/scandenza/numero, il fronte per intestatario/titolo.
+     * I conflitti finiscono in "_conflicts" (una riga per campo), mai nascosti.
+     */
+    static Map<String, String> merge(Map<String, String> front,
+                                     Map<String, String> back) {
+        if (front == null) return back;
+        if (back == null) return front;
+        Map<String, String> out = new LinkedHashMap<>();
+        for (String k : ALL_KEYS) out.put(k, "");
+        out.put("barcodeFormat", "");
+        out.put("notes", "");
+        List<String> conflicts = new ArrayList<>();
+        java.util.Set<String> backPreferred = new java.util.HashSet<>(
+                java.util.Arrays.asList("barcodeValue", "expiry", "number",
+                        "iban", "fiscalCode", "residence", "address",
+                        "categories"));
+        for (String k : ALL_KEYS) {
+            String fv = front.getOrDefault(k, "");
+            String bv = back.getOrDefault(k, "");
+            int fc = confOf(front, k), bc = confOf(back, k);
+            if (!fv.isEmpty() && !bv.isEmpty() && !normVal(fv).equals(normVal(bv))) {
+                String chosen, side;
+                int c;
+                if (fc != bc) {
+                    chosen = fc > bc ? fv : bv;
+                    side = fc > bc ? "fronte" : "retro";
+                    c = Math.max(fc, bc);
+                } else if (backPreferred.contains(k)) {
+                    chosen = bv; side = "retro"; c = bc;
+                } else {
+                    chosen = fv; side = "fronte"; c = fc;
+                }
+                out.put(k, chosen);
+                out.put("conf." + k, String.valueOf(c));
+                conflicts.add(label(k) + ": fronte «" + fv + "» / retro «" + bv
+                        + "» → scelto " + side);
+                if (k.equals("barcodeValue")) {
+                    out.put("barcodeOther", side.equals("retro") ? fv : bv);
+                    out.put("conf.barcodeOther",
+                            String.valueOf(side.equals("retro") ? fc : bc));
+                    out.put("barcodeFormat", side.equals("retro")
+                            ? back.getOrDefault("barcodeFormat", "")
+                            : front.getOrDefault("barcodeFormat", ""));
+                }
+            } else if (!fv.isEmpty() || !bv.isEmpty()) {
+                boolean useFront = !fv.isEmpty() && (bv.isEmpty() || fc >= bc);
+                out.put(k, useFront ? fv : bv);
+                out.put("conf." + k, String.valueOf(useFront ? fc : bc));
+                if (k.equals("barcodeValue")) {
+                    out.put("barcodeFormat", useFront
+                            ? front.getOrDefault("barcodeFormat", "")
+                            : back.getOrDefault("barcodeFormat", ""));
                 }
             }
         }
-
-        StringBuilder nb = new StringBuilder();
-        for (String n : notes) {
-            if (nb.length() > 0) nb.append("\n");
-            nb.append(n);
+        if (out.get("barcodeFormat").isEmpty()) {
+            String bf = front.getOrDefault("barcodeFormat", "");
+            out.put("barcodeFormat",
+                    bf.isEmpty() ? back.getOrDefault("barcodeFormat", "") : bf);
         }
-        out.put("notes", nb.toString());
+        List<String> noteLines = new ArrayList<>();
+        for (String src : new String[]{buildNotes(out),
+                front.getOrDefault("notes", ""), back.getOrDefault("notes", "")}) {
+            for (String line : src.split("\n")) {
+                if (!line.isEmpty() && !noteLines.contains(line)) {
+                    noteLines.add(line);
+                }
+            }
+        }
+        out.put("notes", String.join("\n", noteLines));
+        out.put("_conflicts", String.join("\n", conflicts));
         return out;
     }
 }
