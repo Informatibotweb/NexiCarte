@@ -69,3 +69,24 @@ Codice senza segreti. Librerie: ZXing (Apache-2.0) su Android; librerie web vend
 ## 1.8.1 — pulsante Paga immediato (Wallet NFC)
 - Nelle carte di pagamento il pulsante principale è **«📶 Paga (Wallet NFC)»**: un clic apre subito Google Wallet (app `com.google.android.apps.walletnfcrel`), con fallback impostazioni app di pagamento NFC → impostazioni NFC → wallet.google. Sul web su Android usa intent verso l'app Wallet con fallback web.
 - Nessun dato carta viene inviato da NexiCarte: il pagamento contactless lo fa il token emesso dalla banca dentro Google Wallet. «Paga online» e guida aggiunta carta restano separati.
+
+## 1.9.0 — spese: rilevamento notifiche, conferma, statistiche
+- **Google Wallet non fornisce l'importo via API** a NexiCarte: nessuna API Wallet/banca
+  comunica a un'app terza quanto hai pagato al POS. Le vie reali sono due.
+- **Rilevamento automatico Android (opt-in esplicito)**: interruttore «Rileva spese dalle
+  notifiche» in Spese + accesso notifiche di sistema concesso dall'utente. Un
+  `NotificationListenerService` legge in locale titolo/testo delle notifiche di pagamento
+  banca/Google Wallet, `ExpenseParse` estrae importo/negozio/categoria/ultime 4 cifre/data
+  (esclude OTP, accrediti, rimborsi, tentativi rifiutati; dedupe per impronta) e mette la
+  spesa in **coda cifrata AES-256-GCM con chiave Android Keystore** (mai importi in chiaro
+  fuori dal vault). Allo sblocco l'utente **conferma/corregge e associa la carta**: solo
+  allora la spesa entra nel vault cifrato e la coda viene svuotata. Disattivando
+  l'interruttore la coda viene cancellata.
+- **Fallback inserimento rapido**: dopo «Paga (Wallet NFC)», al rientro NexiCarte propone
+  «Registra importo pagato» (carta già associata); registrazione rapida anche dal dettaglio
+  carta e dalla schermata Spese. Sul web (niente accesso notifiche) inserimento manuale.
+- **Statistiche HyperOS**: totale mese, media/giorno, totale storico, grafico a barre
+  ultimi 6 mesi (card `#242424`, blu `#4788FF`, MiSans), ripartizione per categoria e per
+  carta, ultime spese con eliminazione.
+- Spese nel vault cifrato (campo `expenses`, compatibile con vault 1.0–1.8 senza campo;
+  export/import le include). Nessun server, nessun invio.
