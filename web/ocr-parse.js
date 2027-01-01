@@ -33,6 +33,23 @@
     return clean(s).toLowerCase().replace(/(^|[\s'’-])(\p{L})/gu,
       (m, p, c) => p + c.toUpperCase());
   }
+  /* AI locale basica (regole): normalizza confusioni OCR frequenti.
+     fuzzyText: 0->O,1->I,5->S,8->B solo in parole quasi alfabetiche
+     (etichette/nomi). digitize: lettere->cifre solo vicino a cifre. */
+  function fuzzyText(t) {
+    return (t || "").replace(/[A-Z0-9À-Þ'’\-]+/g, (tok) => {
+      const letters = (tok.match(/[A-ZÀ-Þ]/g) || []).length;
+      const digits = (tok.match(/[0-9]/g) || []).length;
+      if (!letters || digits > letters) return tok;
+      return tok.replace(/0/g, "O").replace(/1/g, "I")
+        .replace(/5/g, "S").replace(/8/g, "B");
+    });
+  }
+  function digitize(t) {
+    const map = { O:"0", Q:"0", I:"1", L:"1", Z:"2", S:"5", G:"6", B:"8" };
+    return (t || "").replace(/[OQILZSGB](?=[0-9 \-\/])|(?<=[0-9 \-\/])[OQILZSGB]/g,
+      (c) => map[c] || c);
+  }
   /* Rimuove CVV/CVC e PIN dal testo: mai estratti, mai mostrati, mai salvati. */
   function scrubSensitive(text) {
     return (text || "")
@@ -100,6 +117,14 @@
       const cf = fixCf(t);
       if (cf && cfChecksumOk(cf)) return cf;
       if (cf && !fallback) fallback = cf;
+    }
+    if (!fallback) {
+      const stream = upper.replace(/[^A-Z0-9]/g, "");
+      for (let i = 0; i + 16 <= stream.length; i++) {
+        const cf = fixCf(stream.slice(i, i + 16));
+        if (cf && cfChecksumOk(cf)) return cf;
+        if (cf && !fallback && /^[A-Z]{6}/.test(cf)) fallback = cf;
+      }
     }
     return fallback;
   }
@@ -194,7 +219,7 @@
     return "";
   }
   function detectType(rawText, barcodeValue, typeHint) {
-    const upper = scrubSensitive(rawText || "").toUpperCase();
+    const upper = fuzzyText(scrubSensitive(rawText || "").toUpperCase());
     const barcode = String(barcodeValue || "").replace(/\s/g, "");
     const scores = {}, reasons = {};
     const add = (type, pts, why) => {
@@ -235,8 +260,10 @@
         reasons: typeHint ? ["tipo già scelto nel modulo"] : ["nessun segnale certo: controlla tu"],
         alternatives: [], circuit: circuitWord || (payNum ? circuitFromBin(payNum) : "") };
     }
-    let best = ranked[0];
-    if (["debit", "credit", "gift"].includes(best)) delete scores.payment;
+    // un tipo specifico credibile batte sempre il generico "payment"
+    const specific = ranked.find((t) => ["debit","credit","gift"].includes(t) && scores[t] >= 40);
+    if (specific) delete scores.payment;
+    let best = Object.keys(scores).sort((a, b) => scores[b] - scores[a])[0];
     const ranked2 = Object.keys(scores).sort((a, b) => scores[b] - scores[a]);
     // Visa/Mastercard senza scritta credito/debito: non inventare, è "payment"
     const top = scores[best], second = ranked2[1] ? scores[ranked2[1]] : 0;
@@ -253,7 +280,7 @@
     const text = scrubSensitive(rawText || "").replace(/\r/g, "");
     const upper = text.toUpperCase();
     const lines = text.split("\n").map(clean).filter(Boolean);
-    const upperLines = lines.map((l) => l.toUpperCase());
+    const upperLines = lines.map((l) => fuzzyText(l.toUpperCase()));
     const out = { type: "", title: "", holder: "", number: "", expiry: "",
       barcodeValue: "", barcodeFormat: "", notes: "", found: [],
       confidence: {}, conflicts: [] };
@@ -298,7 +325,7 @@
       const candidates = [];
       const re = /(?:\d[ \-]?){12,18}\d/g;
       let m;
-      const flat = upper.replace(/[OQ]/g, "0");
+      const flat = digitize(upper);
       while ((m = re.exec(flat)) !== null) {
         const digits = m[0].replace(/[^0-9]/g, "");
         if (digits.length >= 13 && digits.length <= 19 && digits !== tessera &&
@@ -333,6 +360,7 @@
       labeled(/SURNAME[:\s]*(.*)$/, nameVal);
     let name = labeled(/(?:^|\s)NOME[:\s]*(.*)$/, nameVal) ||
       labeled(/(?:FIRST ?NAME|GIVEN ?NAMES?)[:\s]*(.*)$/, nameVal);
+    if (surname) surname = surname.replace(/\s+NOME\b.*$/, "").trim();
     if (surname && /COGNOME|NOME/.test(surname)) surname = "";
     if (name && /COGNOME/.test(name)) name = "";
     if (type === "license") {
@@ -440,10 +468,10 @@
     }
 
     /* --- date etichettate --- */
-    const dates = datesIn(upper);
+    const dates = datesIn(digitize(upper));
     const labelNear = (keywords, window) => {
       for (const d of dates) {
-        const before = upper.slice(Math.max(0, d.index - (window || 42)), d.index);
+        const before = fuzzyText(upper.slice(Math.max(0, d.index - (window || 42)), d.index));
         if (keywords.test(before)) return d;
       }
       return null;
@@ -452,7 +480,7 @@
     if (birth) set("birthDate", fmtDate(birth), 92);
     const issue = labelNear(/RILASCIO|EMISSIONE|ISSUE|4A[.\s]/);
     if (issue) set("issueDate", fmtDate(issue), 90);
-    let expiryDate = labelNear(/SCADENZA|SCADE|VALIDIT|4B[.\s]|EXPIR/);
+    let expiryDate = labelNear(/SCADENZA|SCADE|VALIDIT|4[B8][.\s]|EXPIR|VALIDA FINO/);
     if (expiryDate) set("expiry", fmtDate(expiryDate), 92);
     if (!expiryDate && dates.length && !payable) {
       const future = dates.filter((d) => d.y >= new Date().getFullYear());
@@ -466,8 +494,8 @@
       let y = member[2]; if (y.length === 2) y = "20" + y;
       set("memberSince", member[1] + "/" + y, 85);
     }
-    const payExp = upper.match(/(?:VALID|THRU|SCAD|EXP)[^\d]{0,12}(\d{2})[\/.\-](\d{2,4})\b/) ||
-      upper.match(/\b(0[1-9]|1[0-2])[\/](\d{2})\b(?![\/\d])/);
+    const payExp = digitize(upper).match(/(?:VALID|THRU|SCAD|EXP)[^\d]{0,12}(\d{2})[\/.\-](\d{2,4})\b/) ||
+      digitize(upper).match(/\b(0[1-9]|1[0-2])[\/](\d{2})\b(?![\/\d])/);
     if (payExp && (payable || !out.expiry)) {
       let y = payExp[2];
       if (y.length === 2) y = "20" + y;
@@ -577,7 +605,50 @@
     return out;
   }
 
-  const api = { parseOcrText, mergeParsed, detectType, circuitFromBin, scrubSensitive, fixCf, luhn,
+  /* Consenso multi-pass (AI locale basica): più letture OCR della stessa
+     foto votano campo per campo; accordo = confidenza più alta, disaccordo
+     = vince il punteggio totale e il conflitto resta segnalato. */
+  function combinePasses(list) {
+    const passes = (list || []).filter(Boolean);
+    if (!passes.length) return null;
+    if (passes.length === 1) return passes[0];
+    const out = { barcodeFormat: "", notes: "", found: [], confidence: {},
+      conflicts: [] };
+    for (const k of ALL_KEYS) out[k] = "";
+    for (const k of ALL_KEYS) {
+      const votes = {};
+      passes.forEach((p, idx) => {
+        const v = p[k] || "";
+        if (!v) return;
+        const key = normVal(v);
+        const c = (p.confidence || {})[k] || 60;
+        if (!votes[key]) votes[key] = { value: v, score: 0, count: 0, best: 0 };
+        votes[key].score += c; votes[key].count++;
+        votes[key].best = Math.max(votes[key].best, c);
+        if (k === "barcodeValue" && p.barcodeFormat && !out.barcodeFormat)
+          out.barcodeFormat = p.barcodeFormat;
+      });
+      const ranked = Object.values(votes).sort((a, b) =>
+        b.score - a.score || b.best - a.best);
+      if (!ranked.length) continue;
+      const win = ranked[0];
+      out[k] = win.value;
+      out.confidence[k] = Math.min(99, win.best + (win.count > 1 ? 4 : 0));
+      if (ranked.length > 1 && k !== "title") {
+        out.conflicts.push({ field: k, label: FIELD_LABELS[k] || k,
+          front: win.value, back: ranked[1].value, chosen: win.value,
+          side: "lettura più affidabile" });
+      }
+    }
+    const src = passes.find((p) => p.type === out.type) || passes[0];
+    out.typeReasons = src.typeReasons || [];
+    out.typeAlternatives = src.typeAlternatives || [];
+    out.notes = buildNotes(out);
+    out.found = ALL_KEYS.filter((k) => out[k]);
+    return out;
+  }
+
+  const api = { parseOcrText, mergeParsed, combinePasses, detectType, circuitFromBin, scrubSensitive, fixCf, luhn,
     ibanValid, cfChecksumOk, FIELD_LABELS, ALL_KEYS, EXTRA_KEYS };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   root.NexiOcrParse = api;
