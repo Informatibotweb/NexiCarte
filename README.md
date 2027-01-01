@@ -65,3 +65,7 @@ Codice senza segreti. Librerie: ZXing (Apache-2.0) su Android; librerie web vend
 - **Parser più tollerante**: etichette fuzzy, cifre corrette in contesto numerico (424Z→4242), CF anche spaziato (checksum), scadenza patente anche con 4b letto «48», nome/cognome sulla stessa riga, tipo specifico sempre sopra il generico.
 - **Test sintetici** (`web/test/test-ocr.mjs`, documenti/pagamenti puliti+rumorosi): prima **51/57** campi corretti, ora **59/59**; parser Java Android allineato (16/16 sui casi rumorosi).
 - **Google Wallet**: pulsante «Aggiungi a Google Wallet / apri Wallet» sulle carte di pagamento con guida banca. NexiCarte **non invia nessun dato carta**: solo la banca emittente può fare push provisioning certificato (token NFC) verso Google Wallet. HCE generico non basta per pagare: servono banca, tokenizzazione e certificazione.
+
+## 1.8.1 — pulsante Paga immediato (Wallet NFC)
+- Nelle carte di pagamento il pulsante principale è **«📶 Paga (Wallet NFC)»**: un clic apre subito Google Wallet (app `com.google.android.apps.walletnfcrel`), con fallback impostazioni app di pagamento NFC → impostazioni NFC → wallet.google. Sul web su Android usa intent verso l'app Wallet con fallback web.
+- Nessun dato carta viene inviato da NexiCarte: il pagamento contactless lo fa il token emesso dalla banca dentro Google Wallet. «Paga online» e guida aggiunta carta restano separati.
