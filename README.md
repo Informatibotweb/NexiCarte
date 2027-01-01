@@ -24,3 +24,6 @@ Codice senza segreti. Librerie: ZXing (Apache-2.0) su Android; librerie web vend
 
 ## 1.2.1 — logo Liquid Composer vero
 - Icona Android (tutte le densità) e logo sito sostituiti con l'export vero da Liquid Composer (1024×1024, gradiente violetto/ciano, carta+chip+contactless, mai sfondo nero). Nessuna modifica a vault/sicurezza.
+
+## 1.2.2 — uscita diretta dopo sblocco
+- Pulsante **«Sblocca ed esci subito»**: appena password o impronta sono corrette, NexiCarte esce direttamente. In modalità blindata disattiva prima il fissaggio schermo (`stopLockTask`) e poi rimuove il task (`finishAndRemoveTask`), senza restare nella lista con i soli pulsanti sbloccati.
