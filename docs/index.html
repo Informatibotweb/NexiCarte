@@ -121,6 +121,44 @@ footer{color:var(--muted);font-size:.88rem;text-align:center;margin-top:26px;lin
 [hidden]{display:none!important}
 .lock-state{font-size:.88rem;color:var(--muted);white-space:nowrap}
 @media(max-width:640px){header.top{flex-wrap:wrap}.lock-state{white-space:normal}}
+
+/* Animazioni originali Nexiquar, ispirate a pattern UI moderni visti su Figma/CodePen:
+   nessun codice, asset o design proprietario copiato. */
+body{position:relative;overflow-x:hidden}
+body::before,body::after{content:"";position:fixed;z-index:-1;border-radius:50%;filter:blur(70px);opacity:.5;pointer-events:none}
+body::before{width:520px;height:520px;left:-180px;top:-220px;background:radial-gradient(circle,#7dd3fc,transparent 68%);animation:aurora-a 14s ease-in-out infinite alternate}
+body::after{width:560px;height:560px;right:-220px;top:18%;background:radial-gradient(circle,#c4b5fd,transparent 68%);animation:aurora-b 17s ease-in-out infinite alternate}
+@keyframes aurora-a{to{transform:translate(90px,70px) scale(1.12)}}
+@keyframes aurora-b{to{transform:translate(-80px,90px) scale(.92)}}
+.glass{background:rgba(255,255,255,.82);backdrop-filter:blur(18px) saturate(1.25);-webkit-backdrop-filter:blur(18px) saturate(1.25)}
+header.top,.panel{animation:rise-in .55s cubic-bezier(.2,.8,.2,1) both}
+header.top .logo{animation:logo-float 4.5s ease-in-out infinite}
+@keyframes logo-float{50%{transform:translateY(-4px) rotate(-2deg)}}
+@keyframes rise-in{from{opacity:0;transform:translateY(18px) scale(.99)}to{opacity:1;transform:none}}
+.chip{transition:transform .18s ease,background .18s ease,color .18s ease,box-shadow .18s ease}
+.chip:hover{transform:translateY(-2px)}
+.chip[aria-pressed=true]{box-shadow:0 10px 24px rgba(52,130,255,.28)}
+.wallet-section{margin:28px 0 8px;animation:rise-in .6s cubic-bezier(.2,.8,.2,1) both}
+.section-head{display:flex;align-items:center;gap:14px;padding:20px 22px;border-radius:30px;color:#fff;overflow:hidden;position:relative;box-shadow:0 18px 42px rgba(30,41,59,.18)}
+.section-head::after{content:"";position:absolute;inset:-40% -20%;background:linear-gradient(115deg,transparent 35%,rgba(255,255,255,.34) 50%,transparent 65%);transform:translateX(-70%);animation:section-shine 5.5s ease-in-out infinite}
+@keyframes section-shine{0%,55%{transform:translateX(-70%)}85%,100%{transform:translateX(70%)}}
+.section-documents{background:linear-gradient(125deg,#3482ff,#22d3ee)}
+.section-payments{background:linear-gradient(125deg,#7c3aed,#db2777)}
+.section-icon{font-size:2rem;position:relative;z-index:1}
+.section-head h2{margin:0;position:relative;z-index:1}
+.section-head p{margin:2px 0 0;opacity:.92;position:relative;z-index:1}
+.section-count{margin-left:auto;font-size:1.7rem;font-weight:800;position:relative;z-index:1}
+.subsection-title{margin:22px 4px 12px;font-size:1.05rem}
+.section-empty{padding:20px;color:var(--muted)}
+.card{animation:card-in .55s cubic-bezier(.2,.8,.2,1) both;animation-delay:calc(var(--i,0)*55ms);transition:transform .22s ease,box-shadow .22s ease}
+.card:hover{transform:translateY(-6px) scale(1.012);box-shadow:0 24px 48px rgba(30,41,59,.18)}
+.card:active{transform:translateY(-1px) scale(.99)}
+.card .band::before{content:"";position:absolute;inset:0;background:linear-gradient(115deg,transparent 30%,rgba(255,255,255,.42) 50%,transparent 68%);transform:translateX(-110%);transition:transform .65s ease}
+.card:hover .band::before{transform:translateX(110%)}
+@keyframes card-in{from{opacity:0;transform:translateY(24px) scale(.97)}to{opacity:1;transform:none}}
+dialog[open]{animation:dialog-pop .28s cubic-bezier(.2,.9,.25,1.15) both}
+@keyframes dialog-pop{from{opacity:0;transform:translateY(18px) scale(.97)}to{opacity:1;transform:none}}
+@media(prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important;scroll-behavior:auto!important}}
 </style>
 </head>
 <body>
@@ -129,7 +167,7 @@ footer{color:var(--muted);font-size:.88rem;text-align:center;margin-top:26px;lin
     <img class="logo" src="logo.png" alt="Logo NexiCarte" width="56" height="56">
     <div>
       <h1>NexiCarte</h1>
-      <p>Carta sanitaria e carte di pagamento, cifrate solo su questo dispositivo.</p>
+      <p>Documenti e pagamenti, cifrati solo su questo dispositivo.</p>
     </div>
     <div class="spacer"></div>
     <span class="lock-state" id="lockState" hidden></span>
@@ -211,8 +249,14 @@ footer{color:var(--muted);font-size:.88rem;text-align:center;margin-top:26px;lin
              aria-label="Cerca carte" autocomplete="off">
       <div class="chips" role="group" aria-label="Filtra per tipo">
         <button type="button" class="chip" data-filter="all" aria-pressed="true">Tutte</button>
-        <button type="button" class="chip" data-filter="health" aria-pressed="false">Sanitarie</button>
-        <button type="button" class="chip" data-filter="payment" aria-pressed="false">Pagamento</button>
+        <button type="button" class="chip" data-filter="documents" aria-pressed="false">🪪 Documenti</button>
+        <button type="button" class="chip" data-filter="identity" aria-pressed="false">Identità</button>
+        <button type="button" class="chip" data-filter="health" aria-pressed="false">Sanitaria</button>
+        <button type="button" class="chip" data-filter="license" aria-pressed="false">Patente</button>
+        <button type="button" class="chip" data-filter="payments" aria-pressed="false">💳 Pagamenti</button>
+        <button type="button" class="chip" data-filter="credit" aria-pressed="false">Credito</button>
+        <button type="button" class="chip" data-filter="debit" aria-pressed="false">Debito</button>
+        <button type="button" class="chip" data-filter="gift" aria-pressed="false">Gift card</button>
         <button type="button" class="chip" data-filter="other" aria-pressed="false">Altre</button>
       </div>
       <button type="button" class="primary" id="addBtn">＋ Aggiungi carta</button>
@@ -221,7 +265,7 @@ footer{color:var(--muted);font-size:.88rem;text-align:center;margin-top:26px;lin
     <div class="notice warn"><strong>Che cos'è il CVV?</strong> Le 3 cifre sul retro: con numero e scadenza permettono pagamenti online, quindi: Non salvare mai il CVV in NexiCarte, nemmeno nelle note
     o nelle foto del retro se lo si legge: coprilo prima di fotografare la carta.</div>
 
-    <section id="cardList" class="cards" aria-live="polite"></section>
+    <section id="cardList" aria-live="polite"></section>
     <section id="emptyState" class="panel glass empty" hidden>
       <h2>Nessuna carta</h2>
       <p class="muted">Aggiungi la carta sanitaria o una carta di pagamento: resterà cifrata
@@ -350,9 +394,18 @@ footer{color:var(--muted);font-size:.88rem;text-align:center;margin-top:26px;lin
         <div>
           <label for="fType">Tipo</label>
           <select id="fType">
-            <option value="health">Carta sanitaria</option>
-            <option value="payment">Carta di pagamento</option>
-            <option value="other">Altra carta</option>
+            <optgroup label="Documenti">
+              <option value="identity">Identità</option>
+              <option value="health">Sanitaria</option>
+              <option value="license">Patente</option>
+            </optgroup>
+            <optgroup label="Pagamenti">
+              <option value="credit">Credito</option>
+              <option value="debit">Debito</option>
+              <option value="gift">Gift card</option>
+              <option value="other">Altre</option>
+              <option value="payment">Credito/Debito (carta esistente)</option>
+            </optgroup>
           </select>
         </div>
         <div>
@@ -468,8 +521,22 @@ let lockTick = null;
 let scanStream = null;
 let scanLoop = null;
 
-const KIND_LABEL = { health: "Carta sanitaria", payment: "Carta di pagamento", other: "Altra carta" };
-const KIND_ICON = { health: "✚", payment: "▭", other: "◆" };
+const KIND_LABEL = {
+  identity: "Identità", health: "Sanitaria", license: "Patente",
+  credit: "Credito", debit: "Debito", payment: "Credito/Debito",
+  gift: "Gift card", other: "Altre"
+};
+const KIND_ICON = {
+  identity: "🪪", health: "🏥", license: "🚗", credit: "💳",
+  debit: "🏦", payment: "💳", gift: "🎁", other: "✦"
+};
+const SECTIONS = [
+  { id: "documents", title: "Documenti", icon: "🪪", types: ["identity", "health", "license"],
+    subtitle: "Identità · Sanitaria · Patente" },
+  { id: "payments", title: "Pagamenti", icon: "💳", types: ["credit", "debit", "payment", "gift", "other"],
+    subtitle: "Credito · Debito · Gift card · Altre" }
+];
+const PAYABLE_TYPES = ["credit", "debit", "payment"];
 const SWATCHES = ["#7c3aed", "#06b6d4", "#059669", "#2563eb", "#db2777", "#ea580c", "#0f766e", "#9333ea"];
 
 /* ---------- base64 ---------- */
@@ -518,7 +585,7 @@ async function decryptVault(password, vault) {
 }
 function normalizeCard(c) {
   c = c || {};
-  const type = ["health", "payment", "other"].includes(c.type) ? c.type : "other";
+  const type = Object.prototype.hasOwnProperty.call(KIND_LABEL, c.type) ? c.type : "other";
   const fmt = ["CODE128", "EAN13", "QR"].includes(c.barcodeFormat) ? c.barcodeFormat : "";
   const str = (v, max) => (typeof v === "string" ? v.slice(0, max) : "");
   return {
@@ -675,14 +742,27 @@ document.querySelectorAll('input[type="file"]').forEach((el) => {
 /* ---------- lista carte ---------- */
 function renderList() {
   const q = $("searchInput").value.trim().toLowerCase();
+  const matchesFilter = (c) => {
+    if (filter === "all") return true;
+    const section = SECTIONS.find((x) => x.id === filter);
+    if (section) return section.types.includes(c.type);
+    return c.type === filter;
+  };
   const visible = cards.filter((c) => {
-    if (filter !== "all" && c.type !== filter) return false;
+    if (!matchesFilter(c)) return false;
     if (!q) return true;
     return (c.title + " " + c.holder + " " + c.number.slice(-4)).toLowerCase().includes(q);
   });
   $("emptyState").hidden = cards.length !== 0;
-  $("cardList").innerHTML = visible.map((c) =>
-    '<button type="button" class="card glass" data-open="' + esc(c.id) + '">' +
+  if (!visible.length) {
+    $("cardList").innerHTML = cards.length
+      ? '<p class="muted">Nessuna carta corrisponde alla ricerca.</p>' : "";
+    return;
+  }
+  let animationIndex = 0;
+  const cardHtml = (c) =>
+    '<button type="button" class="card glass" style="--i:' + (animationIndex++) +
+      '" data-open="' + esc(c.id) + '">' +
       '<span class="band" style="display:block;background:linear-gradient(120deg,' + esc(c.color) + ',#06b6d4)">' +
         '<span class="kind">' + KIND_ICON[c.type] + " " + esc(KIND_LABEL[c.type]) + "</span>" +
         '<span class="title" style="display:block">' + esc(c.title || "Senza titolo") + "</span>" +
@@ -693,9 +773,26 @@ function renderList() {
           esc([c.holder, c.expiry ? "Scad. " + c.expiry : ""].filter(Boolean).join(" · ") || "Tocca per i dettagli") +
         "</span>" +
       "</span>" +
-    "</button>"
-  ).join("") || (cards.length
-    ? '<p class="muted">Nessuna carta corrisponde alla ricerca.</p>' : "");
+    "</button>";
+  $("cardList").innerHTML = SECTIONS.map((section) => {
+    const inSection = visible.filter((c) => section.types.includes(c.type));
+    if (!inSection.length && filter !== "all" && filter !== section.id) return "";
+    const groups = section.types.map((type) => {
+      const group = inSection.filter((c) => c.type === type);
+      if (!group.length) return "";
+      return '<h3 class="subsection-title">' + KIND_ICON[type] + " " +
+        esc(KIND_LABEL[type]) + ' <span class="muted">(' + group.length + ")</span></h3>" +
+        '<div class="cards">' + group.map(cardHtml).join("") + "</div>";
+    }).join("");
+    return '<section class="wallet-section" aria-label="' + esc(section.title) + '">' +
+      '<div class="section-head section-' + section.id + '">' +
+        '<span class="section-icon" aria-hidden="true">' + section.icon + "</span>" +
+        "<div><h2>" + esc(section.title) + "</h2><p>" + esc(section.subtitle) + "</p></div>" +
+        '<span class="section-count">' + inSection.length + "</span>" +
+      "</div>" +
+      (groups || '<div class="section-empty glass">Nessuna carta in questa sezione.</div>') +
+    "</section>";
+  }).join("");
   $("cardList").querySelectorAll("[data-open]").forEach((el) =>
     el.addEventListener("click", () => openDetail(el.getAttribute("data-open"))));
 }
@@ -713,7 +810,7 @@ function openDetail(id) {
   $("detailExpiry").textContent = c.expiry || "—";
   $("detailNotes").textContent = c.notes || "—";
   $("revealBtn").hidden = !(c.number || (c.barcodeValue && c.barcodeFormat));
-  $("payBtn").hidden = !(c.type === "payment" && c.number);
+  $("payBtn").hidden = !(PAYABLE_TYPES.includes(c.type) && c.number);
   $("nfcWriteBtn").hidden = !(c.barcodeValue || c.number);
   hidePay();
   const photos = [];
@@ -941,7 +1038,7 @@ function setPhotoPreview(which, dataUrl) {
 function openForm(card) {
   editingId = card ? card.id : null;
   $("formTitle").textContent = card ? "Modifica carta" : "Aggiungi carta";
-  $("fType").value = card ? card.type : "health";
+  $("fType").value = card ? card.type : "identity";
   $("fTitle").value = card ? card.title : "";
   $("fHolder").value = card ? card.holder : "";
   $("fNumber").value = card ? card.number : "";
