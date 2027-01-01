@@ -1,0 +1,8 @@
+Grafiche Xiaomi HyperOS (uso non ufficiale Nexiquar, marchi e risorse di Xiaomi):
+- icon_app_lock.png, fingerprint_icon.webp, privacy_password_file.webp, password_guard_icon.png, misymbol_vf.ttf:
+  estratti dall'APK Impostazioni HyperOS 4 (Redmi Note 17, versione 17) fornito da Mattia.
+- qt-wallet.png, qt-lock.png: icone quick-toggle ROM HyperOS gia' estratte nel progetto HyperOS-4-Launcher.
+- MiSans Latin (normal/medium/semibold): font ROM HyperOS gia' estratto nel progetto HyperOS-4-Launcher.
+- Token colore/raggi miuix: superficie chiara #F5F5F7, card bianche raggio 24dp, primario #3482FF/#4788FF,
+  raggio grande 36dp (valori letti dalle risorse miuix dell'APK Impostazioni Note 17).
+NexiCarte non e' un prodotto Xiaomi e non e' affiliata a Xiaomi.
