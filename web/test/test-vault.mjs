@@ -278,5 +278,19 @@ check("regressione: salvataggio->riapertura, documento presente in lista",
   reopened.cards.length === 3 &&
   reopened.cards.some((c) => c.id === "nuova1" && c.type === "identity"));
 
+// --- 1.9.0: spese nel vault cifrato + statistiche web ---
+const expenses = [{ id: "sp1", amountCents: 2345, merchant: "Esselunga",
+  category: "Alimentari", cardId: "def456", ts: 1735689600000, source: "Google Wallet" }];
+const vaultExp = encryptNode(password,
+  Buffer.from(JSON.stringify({ cards, expenses }), "utf8"));
+const reopenedExp = JSON.parse(decryptNode(password, vaultExp).toString("utf8"));
+check("spese: roundtrip nel vault cifrato, nessun plaintext importo/negozio",
+  reopenedExp.expenses.length === 1 && reopenedExp.expenses[0].amountCents === 2345 &&
+  !JSON.stringify(vaultExp).includes("Esselunga"));
+check("index: spese web (form rapido, statistiche, grafico, Wallet senza API importo)",
+  html.includes("expensesPanel") && html.includes("expenseForm") &&
+  html.includes("renderExpenses") && html.includes("exp-chart") &&
+  html.includes("non comunica l'importo") && html.includes("normalizeExpense"));
+
 console.log(failures ? `\n${failures} controlli FALLITI` : "\nTutti i controlli superati.");
 process.exit(failures ? 1 : 0);
