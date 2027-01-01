@@ -58,3 +58,10 @@ Codice senza segreti. Librerie: ZXing (Apache-2.0) su Android; librerie web vend
 - **Segmented pillola Documenti/Pagamenti** come Calcolatrice/Convertitore: contenitore `#242424`, indicatore `#3D3D3D` che scorre animato.
 - Selezionato in blu HyperOS con spunta ✓ (tipo carta, filtri web, colore scelto). Dialoghi scuri raggio 36.
 - Vault/sicurezza/OCR invariati e compatibili con 1.0–1.6.
+
+## 1.8.0 — riconoscimento rifatto (AI locale basica) + Google Wallet
+- **Audit regressioni**: una sola lettura OCR, foto ridotta a 2000px e ricompressa JPEG sul web, etichette rigide (COGN0ME/N0ME non riconosciuti), tipo specifico (Amex) battuto dal generico "payment", codice fiscale spaziato perso.
+- **Preprocessing + multi-pass locale**: scala fino a 2600px, grigi+contrasto con inversione se carta scura, passaggio a soglia forte e rotazioni 90°/270° se la lettura è debole. Le letture **votano campo per campo** (consenso con confidenza e conflitti segnalati): è l'«AI locale basica» a regole/punteggi, tutto sul dispositivo, nessun cloud.
+- **Parser più tollerante**: etichette fuzzy, cifre corrette in contesto numerico (424Z→4242), CF anche spaziato (checksum), scadenza patente anche con 4b letto «48», nome/cognome sulla stessa riga, tipo specifico sempre sopra il generico.
+- **Test sintetici** (`web/test/test-ocr.mjs`, documenti/pagamenti puliti+rumorosi): prima **51/57** campi corretti, ora **59/59**; parser Java Android allineato (16/16 sui casi rumorosi).
+- **Google Wallet**: pulsante «Aggiungi a Google Wallet / apri Wallet» sulle carte di pagamento con guida banca. NexiCarte **non invia nessun dato carta**: solo la banca emittente può fare push provisioning certificato (token NFC) verso Google Wallet. HCE generico non basta per pagare: servono banca, tokenizzazione e certificazione.
